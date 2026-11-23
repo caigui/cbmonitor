@@ -231,6 +231,21 @@ class CBDatabaseManager:
             row = db.query(CBProfile.data_date).first()
             return row[0] if row else ""
 
+    def get_profile_stamp(self) -> str:
+        """档案「版本戳」= data_date + 最新 updated_at。
+
+        为什么需要：盘中增量采集会在**同一天内**多次改写档案，data_date 不变，
+        实时层只比 data_date 就永远察觉不到档案已更新（会一直用第一次加载的
+        静态基准算溢价率）。把 updated_at 一并纳入，盘中每次采集都能被感知。
+        """
+        with get_db() as db:
+            row = db.query(CBProfile.data_date, CBProfile.updated_at) \
+                .order_by(CBProfile.updated_at.desc()).first()
+        if not row:
+            return ""
+        d, u = row[0] or "", row[1]
+        return "%s|%s" % (d, u.strftime("%Y-%m-%d %H:%M:%S") if u else "")
+
     # ---- 东财条款缓存（2026-11-14 增量采集）----
 
     def get_terms(self) -> Dict[str, dict]:

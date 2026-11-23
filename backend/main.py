@@ -107,13 +107,23 @@ def _current_bonds() -> List[BondVO]:
 async def on_startup():
     init_database()
     await realtime.start()
-    # C 策略集钉钉提醒（从 master 增量移植）：daemon 线程，失败不影响主服务
+    # C 策略集跌幅钉钉提醒：daemon 线程，扫描前先刷新实时行情，失败不影响主服务
     try:
-        from strategy_c_alert import start_background
-        start_background(interval=3600)
-        logger.info("C策略集提醒线程已启动（每 1 小时）")
+        from strategy_c_alert import start_background, INTERVAL
+        start_background(interval=INTERVAL)
+        logger.info("C策略集跌幅提醒线程已启动（每 %d 分钟）" % (INTERVAL // 60))
     except Exception as e:
-        logger.warning("C策略集提醒线程启动失败（不影响主服务）: %s" % e)
+        logger.warning("C策略集跌幅提醒线程启动失败（不影响主服务）: %s" % e)
+
+    # 盘中全量档案刷新：交易时段每 5 分钟一次，非交易时段仅启动时一次
+    # （子进程跑 collect_once --mode intraday，不阻塞事件循环、不写收盘存档）
+    try:
+        from intraday_collect import start_background as start_intraday, INTERVAL as INTRADAY
+        start_intraday(interval=INTRADAY)
+        logger.info("盘中档案采集线程已启动（交易时段每 %d 分钟 / 非交易时段仅启动一次）"
+                    % (INTRADAY // 60))
+    except Exception as e:
+        logger.warning("盘中档案采集线程启动失败（不影响主服务）: %s" % e)
 
 
 @app.on_event("shutdown")

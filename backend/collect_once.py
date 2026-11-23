@@ -1,17 +1,27 @@
 """
 CBMonitor 独立采集脚本（静态档案 + 收盘存档）
 
-由 systemd timer 在交易日 09:05 / 15:35 / 16:30 / 20:00 调用，进程独立于 uvicorn，
-绝不阻塞 Web 服务。三种模式：
-  pre   (09:05)      建立当天档案，让当日新上市转债可见；当天已有数据则跳过
-  close (15:35)      强制重采，覆盖当天快照为收盘数据
-  retry (16:30/20:00) 仅当 15:35 未成功时补跑
+两种调用方式：
+  A. systemd timer（交易日 4 次，进程独立于 uvicorn）
+       pre   (09:05)      建立当天档案，让当日新上市转债可见；当天已有数据则跳过
+       close (15:35)      强制重采，覆盖当天快照为收盘数据
+       retry (16:30/20:00) 仅当 15:35 未成功时补跑
+  B. 进程内调度（intraday，见 backend/intraday_collect.py）
+       intraday           盘中每 5 分钟刷新档案；**只写 cb_bond_profile**
+
+intraday 与上面三种模式的本质区别（🔴 改动时必须守住）：
+  · 不写 cb_daily_snapshot —— 那是「历史收盘存档」，一天一条。盘中写进去
+    会把当天快照改成 14:32 的盘中价，收盘存档被永久污染。
+  · 不写 data_status —— should_skip(retry) 用 updated_at.hour >= 15 判断
+    「15:35 是否已成功」，盘中 15:02 一写就会让 16:30 的补跑被误跳过。
+  · 质量闸门照旧（条数/条款/到期日/退市/赎回价），脏数据绝不进档案。
 
 质量闸门：条数、到期日、条款完整度、退市债，任一不过则不写库、退出码 1、告警，
 保留上一日档案，避免把脏数据推给盘中看板。
 """
 import os
 import sys
+import time
 import argparse
 import logging
 import subprocess
@@ -21,7 +31,7 @@ import requests
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from models.database import db_manager, init_database
+from models.database import db_manager, init_database, PROJ_ROOT
 from services.data_collector import collector
 from services.calc_engine import is_new_listing
 
@@ -36,6 +46,11 @@ MIN_BONDS = 250
 MIN_TERMS = 800
 # 条款是低频静态数据：日常只查新上市债，每 7 天全量重建一次校准退市/评级变动。
 TERMS_REFRESH_DAYS = 7
+# 互斥锁：intraday 与 timer 的 close/retry 可能同时触发（15:35 前后）。
+# 并发写档案会互相整表删除/重建，必须串行。超过该秒数视为死锁残留，允许抢占。
+LOCK_FILE = os.path.join(PROJ_ROOT, "log", ".collect.lock")
+LOCK_STALE_SECONDS = 300
+
 
 
 def alert(msg: str):
@@ -46,6 +61,44 @@ def alert(msg: str):
             subprocess.run([cmd, msg], timeout=20, check=False)
         except Exception as e:
             logger.error("告警发送失败: %s", e)
+
+
+# ============ 采集互斥锁 ============
+
+def acquire_lock() -> bool:
+    """独占采集。intraday 与 timer 的 close/retry 可能撞车（15:35 前后）。
+
+    用 O_CREAT|O_EXCL 建锁文件；锁文件超龄（>LOCK_STALE_SECONDS）视为上次
+    进程被 kill 留下的残留，直接抢占，避免永久卡死。
+    """
+    try:
+        d = os.path.dirname(LOCK_FILE)
+        if d and not os.path.isdir(d):
+            os.makedirs(d)
+        try:
+            age = time.time() - os.path.getmtime(LOCK_FILE)
+            if age > LOCK_STALE_SECONDS:
+                logger.warning("发现超龄采集锁（%.0fs），抢占", age)
+                os.remove(LOCK_FILE)
+        except OSError:
+            pass
+        fd = os.open(LOCK_FILE, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+        return True
+    except FileExistsError:
+        return False
+    except Exception as e:
+        logger.warning("采集锁创建失败（继续执行）: %s", e)
+        return True
+
+
+def release_lock():
+    try:
+        os.remove(LOCK_FILE)
+    except OSError:
+        pass
+
 
 
 def is_trading_day(today: str) -> bool:
@@ -107,8 +160,9 @@ def quality_gate(bonds, terms, today: str):
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "--mode", choices=["pre", "close", "retry", "auto"], default="auto",
-        help="auto 按当前时间推断：09:xx=pre / 15:xx=close / 其余=retry",
+        "--mode", choices=["pre", "close", "retry", "auto", "intraday"], default="auto",
+        help="auto 按当前时间推断：09:xx=pre / 15:xx=close / 其余=retry；"
+             "intraday = 盘中刷新档案（不写收盘存档、不写采集状态）",
     )
     parser.add_argument(
         "--full-terms", action="store_true",
@@ -128,10 +182,22 @@ def main() -> int:
         logger.info("[%s] 非交易日（%s），跳过", mode, today)
         return 0
 
-    if should_skip(mode, today):
+    # intraday 每 5 分钟一轮，绝不能幂等跳过（否则只跑第一轮，之后全是空转）
+    if mode != "intraday" and should_skip(mode, today):
         logger.info("[%s] 当天已有有效数据，幂等跳过", mode)
         return 0
 
+    if not acquire_lock():
+        logger.info("[%s] 另一采集进程正在运行，跳过本轮", mode)
+        return 0
+
+    try:
+        return _collect(mode, today, args)
+    finally:
+        release_lock()
+
+
+def _collect(mode: str, today: str, args) -> int:
     logger.info("[%s] 开始采集 %s", mode, today)
     cached = db_manager.get_terms()
     age = db_manager.terms_refresh_age_days()
@@ -166,7 +232,12 @@ def main() -> int:
 
     try:
         db_manager.save_profile(today, bonds, terms)
-        db_manager.save_daily_snapshot(today, bonds, source="auto")
+        # 🔴 intraday 不写这两处：
+        #   cb_daily_snapshot 是历史收盘存档（一天一条，盘中写会污染成 14:32 的价）；
+        #   data_status 的 updated_at 被 16:30 retry 用来判断「15:35 是否已成功」，
+        #   盘中 15:02 一写就会让补跑被误跳过。
+        if mode != "intraday":
+            db_manager.save_daily_snapshot(today, bonds, source="auto")
         # 质量闸门通过后才写条款缓存；失败的单代码不在 added 里，下次会自动重试。
         db_manager.save_terms(added)
     except Exception as e:

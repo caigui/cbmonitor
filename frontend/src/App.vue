@@ -145,7 +145,7 @@ const strategyGroups = [
   {
     type: 'c',
     label: 'C策略集',
-    title: '临期债 / 收益率为正 / 面值债：全量命中，另有钉钉提醒（每 1 小时）',
+    title: '临期债 / 收益率为正 / 面值债：全量命中，另有钉钉跌幅提醒（每 5 分钟）',
     items: [
       { key: 'near_maturity', label: '临期债' },
       { key: 'positive_yield', label: '收益率为正' },

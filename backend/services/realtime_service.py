@@ -19,6 +19,7 @@ import re
 import sys
 import asyncio
 import logging
+import threading
 from datetime import datetime, time as dtime
 from typing import Dict, List, Optional
 
@@ -177,6 +178,7 @@ class RealtimeCache:
         self._profile: List[dict] = []
         self._merged: List[dict] = []
         self._profile_date = ""
+        self._profile_stamp = ""      # data_date|updated_at，用来感知盘中档案改写
         self._quote_time = ""
         self._quote_date = ""
         self._is_trading = False
@@ -187,6 +189,70 @@ class RealtimeCache:
         self._last_success: Optional[datetime] = None
         # 任何一次数据变化（档案重载 / 行情刷新）都会递增，前端据此决定是否重拉全量
         self._version = 0
+        # 提醒线程会同步调 refresh_now，与 asyncio 后台任务并发写缓存，需串行化
+        self._refresh_lock = threading.Lock()
+
+    def refresh_now(self, force: bool = False) -> List[dict]:
+        """同步刷新到最新行情并返回合并后的列表（供提醒线程调用）。
+
+        与 asyncio 的 _tick 共用同一套抓取/重算逻辑，只是改成同步、可被别的线程直接调。
+        非交易时段默认不抓（档案里就是收盘价，抓了也是同一份），force=True 可强制抓一次
+        （手工自检用）。抓取失败或行情日期非今日时保留缓存值，绝不把旧价当新价。
+        """
+        with self._refresh_lock:
+            # 采集脚本写过库 ⇒ 先换档案。
+            # ⚠️ 必须用「版本戳」(data_date + updated_at) 而不是只比 data_date：
+            #    盘中 intraday 采集每 5 分钟改写一次档案，data_date 始终是今天，
+            #    只比日期会永远察觉不到更新，静态字段（转股价调整/评级/剩余规模）
+            #    会一直停在启动时那一版。
+            try:
+                stamp = db_manager.get_profile_stamp()
+            except Exception as e:
+                logger.warning("[Realtime] 读取档案版本失败: %s", e)
+                stamp = ""
+            if stamp and stamp != self._profile_stamp:
+                self._reload_profile()
+            if not self._profile:
+                self._reload_profile()
+            if not self._profile:
+                return []
+
+            trading = is_trading_now()
+            if not trading and not force:
+                self._is_trading = False
+                if not self._merged:
+                    self._merged = _apply_realtime(self._profile, {})
+                    self._version += 1
+                return list(self._merged)
+
+            quotes = _fetch_quotes(self._symbols())
+            valid = [q for q in quotes.values() if q["price"] > 0]
+            if not valid:
+                self._failures += 1
+                self._error = "行情返回为空或全部无效"
+                self._stale = True
+                logger.warning("[Realtime] refresh_now 行情为空，保留缓存")
+                return list(self._merged)
+
+            today = datetime.now().strftime("%Y-%m-%d")
+            dates = [q["date"] for q in valid if q["date"]]
+            if dates and dates.count(today) < len(dates) * 0.5:
+                self._error = "非交易日（行情日期非今日）"
+                self._stale = True
+                logger.info("[Realtime] refresh_now %s，跳过实时覆盖", self._error)
+                return list(self._merged)
+
+            self._merged = _apply_realtime(self._profile, quotes)
+            now = datetime.now()
+            self._quote_time = now.strftime("%H:%M:%S")
+            self._quote_date = today
+            self._last_success = now
+            self._is_trading = trading
+            self._stale = False
+            self._error = ""
+            self._failures = 0
+            self._version += 1
+            return list(self._merged)
 
     async def start(self):
         self._reload_profile()
@@ -207,10 +273,15 @@ class RealtimeCache:
             logger.warning("[Realtime] 档案为空，等待采集脚本写入")
             return
         self._profile = profile
+        try:
+            self._profile_stamp = db_manager.get_profile_stamp()
+        except Exception:
+            self._profile_stamp = ""
         self._profile_date = db_manager.get_profile_date()
         self._merged = _apply_realtime(profile, {})
         self._version += 1
-        logger.info("[Realtime] 已加载档案 %s / %d 只", self._profile_date, len(profile))
+        logger.info("[Realtime] 已加载档案 %s / %d 只（%s）",
+                    self._profile_date, len(profile), self._profile_stamp)
 
     def _symbols(self) -> List[str]:
         syms = []
@@ -235,47 +306,9 @@ class RealtimeCache:
             await asyncio.sleep(REFRESH_SECONDS)
 
     async def _tick(self):
-        # 采集脚本写库后自动生效，无需 reload 接口
-        pdate = await asyncio.to_thread(db_manager.get_profile_date)
-        if pdate and pdate != self._profile_date:
-            await asyncio.to_thread(self._reload_profile)
-
-        self._is_trading = is_trading_now()
-        if not self._is_trading or not self._profile:
-            # 盘后保留档案价（收盘价），不产生任何外网请求
-            if not self._merged and self._profile:
-                self._merged = _apply_realtime(self._profile, {})
-            return
-
-        quotes = await asyncio.to_thread(_fetch_quotes, self._symbols())
-        valid = [q for q in quotes.values() if q["price"] > 0]
-        if not valid:
-            self._failures += 1
-            self._error = "行情返回为空或全部无效"
-            self._stale = True
-            if self._failures in (3, 10, 30):
-                logger.error("[Realtime] 连续 %d 次行情失败: %s", self._failures, self._error)
-            return
-
-        # 节假日兜底：新浪返回上一交易日数据时，不覆盖成"今天"的实时价
-        today = datetime.now().strftime("%Y-%m-%d")
-        dates = [q["date"] for q in valid if q["date"]]
-        if dates and dates.count(today) < len(dates) * 0.5:
-            self._is_trading = False
-            self._error = "非交易日（行情日期非今日）"
-            self._stale = True
-            logger.info("[Realtime] %s，跳过实时覆盖", self._error)
-            return
-
-        self._merged = _apply_realtime(self._profile, quotes)
-        now = datetime.now()
-        self._quote_time = now.strftime("%H:%M:%S")
-        self._quote_date = now.strftime("%Y-%m-%d")
-        self._last_success = now
-        self._stale = False
-        self._error = ""
-        self._failures = 0
-        self._version += 1
+        # 全部抓取/重算逻辑只在 refresh_now 一处（提醒线程同步调它）。
+        # 这里丢给线程池执行，事件循环全程不阻塞；_refresh_lock 内部串行化两条调用路径。
+        await asyncio.to_thread(self.refresh_now, False)
 
     # ---- 供 API 读取 ----
 
