@@ -96,6 +96,20 @@ python -m pip install -r requirements.txt
      · 去重：log/strategy_c_alert_state.json，按自然日重置，按「标的+策略+档位」记。
      · 阈值可用环境变量覆盖：CB_ALERT_NEAR_DROP / CB_ALERT_STEP / CB_ALERT_INTERVAL。
 
+  ── B. 本项目 cbmonitor：可转债规则提醒（三条经典规则，口径在此维护）────────
+     文件：backend/cb_rules.py（判定） + backend/strategy_c_alert.py（推送）
+     同一轮扫描额外跑三条规则，命中单独推一条消息（标题「可转债规则提醒」），
+     与 C 策略跌幅提醒分开；消息正文不再重复写口径，以本节为准。
+     | 规则            | 触发口径                                                          |
+     |-----------------|-------------------------------------------------------------------|
+     | 现价大幅波动    | 当日涨跌幅（bond_change_pct）绝对值 > 15%                          |
+     | 溢价率偏离      | 转股溢价率 − 20日均值溢价率，绝对值 > 5 个百分点（无20日均值的跳过）|
+     | 负溢价率        | 转股溢价率 < 0；已公告强赎的债收紧到 < -0.5%                        |
+     · 强赎状态取自 akshare 强赎表（bond_cb_redeem_jsl，每日刷新）。
+     · 每条规则对同一标的当日只提醒一次；去重 key 为「rule:规则名:代码」，
+       与 C 策略的「策略:代码」隔离，落 log/strategy_c_alert_state.json，按自然日重置。
+     · 数据用本系统全量转债档案（非交易时段/非当日数据不提醒，口径同 C 策略）。
+
 
 【5】全量档案采集频率（2026-11-23 新增盘中调度）
   文件：backend/intraday_collect.py（调度） + backend/collect_once.py（采集，新增 intraday 模式）

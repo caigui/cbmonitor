@@ -26,10 +26,20 @@ backend/strategy_c_alert.py —— C策略集「跌幅」钉钉提醒
 取不到实时档案时回退本地 SQLite 最新快照，并在日志里明确标注「快照兜底」。
 策略计算直接复用 services.strategy_engine.run_strategy —— 与前端页面同一口径。
 
+三条经典规则（2026-11-24 从 notice/cb 迁入）
+---------------------------------------------
+同一轮扫描里额外跑三条规则，命中单独推一条消息（标题「可转债规则提醒」）：
+  · 现价大幅波动：|当日涨跌幅| > 15%
+  · 溢价率偏离：|转股溢价率 − 20日均值| > 5 个百分点
+  · 负溢价率：溢价率 < 0；已公告强赎收紧到 < -0.5%
+判定逻辑在 cb_rules.py（纯函数 + 自测），数据用本系统的全量转债档案，
+不再依赖原 notice/cb 那套被注释掉、实际不触发的取数链路。
+
 去重
 ----
 状态落盘 log/strategy_c_alert_state.json（按自然日），服务重启不会重复刷屏；
 发送失败（含 12:30-13:00 静默窗口）不落状态，下一轮自动重试。
+三条规则用 `rule:规则名:代码` 作 key，与 C 策略的 `策略:代码` 隔离，当日各一次。
 
 用法
 ----
@@ -66,6 +76,8 @@ def _env_float(name, default):
 
 INTERVAL = int(_env_float("CB_ALERT_INTERVAL", 300))   # 5 分钟
 TITLE = "C策略集可转债跌幅提醒（临期债/面值债/收益率为正）"
+# 从 notice/cb 迁入的三条经典规则，独立成一条消息，与 C 策略跌幅提醒分开
+RULES_TITLE = "可转债规则提醒（现价±15% / 溢价率偏离20日均值 / 负溢价）"
 LOG_DIR = os.path.join(os.path.dirname(_HERE), "log")
 LOG_FILE = os.path.join(LOG_DIR, "strategy_c_alert.log")
 STATE_FILE = os.path.join(LOG_DIR, "strategy_c_alert_state.json")
@@ -272,6 +284,51 @@ def detect(members, levels):
     return hits
 
 
+# ========== 三条经典规则（从 notice/cb 迁入，用全量数据） ==========
+
+def detect_rules(bonds, levels):
+    """跑三条规则并做当日去重。返回命中列表（复用同一份 levels 状态，key 加前缀）。"""
+    try:
+        from cb_rules import evaluate_all
+        raw = evaluate_all(bonds, with_redeem=True)
+    except Exception as e:
+        _logf("三条规则计算失败: %s" % e)
+        return []
+    hits = []
+    for h in raw:
+        sid = "rule:%s:%s" % (h["rule"], h["code"])
+        if sid in levels:
+            continue
+        h["sid"] = sid
+        hits.append(h)
+    return hits
+
+
+def build_rules_markdown(hits, data_note, refreshed_at):
+    # 只展示数据时间（data_note 内含行情时间）；不再单列生成时间/行情时间，避免重复。
+    head = ("### %s\n\n> 数据：%s · 本轮触发 **%d** 只\n"
+            % (RULES_TITLE, data_note or "—", len(hits)))
+    order = ["price_swing", "premium_deviation", "negative_premium"]
+    names = {
+        "price_swing": "现价大幅波动（|涨跌幅| > 15%）",
+        "premium_deviation": "转股溢价率偏离20日均值（> 5 个百分点）",
+        "negative_premium": "转股溢价率为负（已公告强赎收紧到 -0.5%）",
+    }
+    body = ""
+    for rule in order:
+        group = [h for h in hits if h["rule"] == rule]
+        if not group:
+            continue
+        body += "\n#### %s（%d 只）\n\n" % (names[rule], len(group))
+        body += "| 代码 | 名称 | 触发指标 |\n|---|---|---|\n"
+        for h in group[:40]:
+            body += "| %s | %s | %s |\n" % (h["code"], h["name"], h["metric"])
+        if len(group) > 40:
+            body += "\n> ...另有 %d 只未列出\n" % (len(group) - 40)
+    # 规则口径不再写进提醒正文，统一维护在 readme.txt（避免每条消息重复刷屏）。
+    return head + body
+
+
 def _trigger_text(h):
     if h["mode"] == "once":
         return "跌幅>%.1f%%" % NEAR_MATURITY_DROP
@@ -291,12 +348,10 @@ def _metric_text(h):
 
 def build_markdown(hits, members, data_note, refreshed_at):
     """拼钉钉 markdown。"""
-    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    # 与规则提醒统一：只展示数据时间（data_note 内含行情时间），不单列生成时间/行情时间。
     pool_stat = " · ".join("%s %d 只" % (name, len(bonds)) for _, name, _, bonds in members)
-    head = ("### %s\n\n> %s · 数据：%s%s · 本轮触发 **%d** 只\n\n> 池子：%s\n"
-            % (TITLE, now, data_note or "—",
-               (" · 行情 " + refreshed_at) if refreshed_at else "",
-               len(hits), pool_stat))
+    head = ("### %s\n\n> 数据：%s · 本轮触发 **%d** 只\n\n> 池子：%s\n"
+            % (TITLE, data_note or "—", len(hits), pool_stat))
 
     body = ""
     for key, name, mode, bonds in members:
@@ -352,46 +407,65 @@ def run_once(dry_run=False, ignore_session=False):
     with _LOCK:
         levels = _load_state()
         hits = detect(members, levels)
+        rule_hits = detect_rules(bonds, levels)   # notice/cb 迁入的三条规则
 
     pool_stat = "/".join("%s%d" % (name, len(b)) for _, name, _, b in members)
-    if not hits:
-        _logf("无跌幅触发（扫描 %d 只，池子 %s，数据 %s）" % (len(bonds), pool_stat, data_note))
-        return {"ok": True, "sent": False, "hits": 0, "reason": "无跌幅触发"}
+    if not hits and not rule_hits:
+        _logf("无触发（扫描 %d 只，池子 %s，规则命中 %d，数据 %s）"
+              % (len(bonds), pool_stat, len(rule_hits), data_note))
+        return {"ok": True, "sent": False, "hits": 0, "reason": "无触发"}
 
-    msg = build_markdown(hits, members, data_note, quote_time)
+    msgs = []
+    if hits:
+        msgs.append((TITLE, build_markdown(hits, members, data_note, quote_time)))
+    if rule_hits:
+        msgs.append((RULES_TITLE, build_rules_markdown(rule_hits, data_note, quote_time)))
 
     if dry_run:
-        print("\n" + "=" * 70 + "\n" + msg + "=" * 70 + "\n")
-        _logf("dry-run：触发 %d 只，消息已打印未发送" % len(hits))
-        return {"ok": True, "sent": False, "hits": len(hits), "reason": "dry-run",
-                "items": hits}
+        for title, msg in msgs:
+            print("\n" + "=" * 70 + "\n" + msg + "=" * 70 + "\n")
+        _logf("dry-run：C策略 %d 只 / 规则 %d 只，消息已打印未发送"
+              % (len(hits), len(rule_hits)))
+        return {"ok": True, "sent": False, "hits": len(hits) + len(rule_hits),
+                "reason": "dry-run", "items": hits, "rule_items": rule_hits}
 
     bot = _notifier()
     if not bot:
-        _logf("钉钉通知器不可用，未发送（触发 %d 只）" % len(hits))
-        return {"ok": False, "sent": False, "hits": len(hits), "reason": "通知器不可用"}
+        _logf("钉钉通知器不可用，未发送（C策略 %d / 规则 %d）"
+              % (len(hits), len(rule_hits)))
+        return {"ok": False, "sent": False, "hits": len(hits) + len(rule_hits),
+                "reason": "通知器不可用"}
 
-    ok = bot.send_alert(msg, TITLE)
-    if ok:
-        with _LOCK:
-            for h in hits:
-                prev = _STATE["levels"].get(h["sid"])
-                _STATE["levels"][h["sid"]] = max(h["level"], prev or 0)
-            _save_state()
-        _logf("已发送钉钉：触发 %d 只（%s）" % (
-            len(hits), "、".join("%s-%s%s" % (h["strategy"], h["code"],
-                                             "跌%.2f%%" % h["drop"]) for h in hits[:10])))
-    else:
-        _logf("钉钉未发送（静默窗口或失败），触发 %d 只，下轮重试" % len(hits))
-    return {"ok": True, "sent": bool(ok), "hits": len(hits),
-            "reason": "已发送" if ok else "静默窗口/未发送"}
+    sent_any = False
+    for title, msg in msgs:
+        ok = bot.send_alert(msg, title)
+        if ok:
+            sent_any = True
+            with _LOCK:
+                if title == TITLE:
+                    for h in hits:
+                        prev = _STATE["levels"].get(h["sid"])
+                        _STATE["levels"][h["sid"]] = max(h["level"], prev or 0)
+                else:
+                    for h in rule_hits:
+                        _STATE["levels"][h["sid"]] = 1   # 规则当日一次
+                _save_state()
+            _logf("已发送钉钉「%s」：%d 只" % (title, len(hits) if title == TITLE
+                                              else len(rule_hits)))
+        else:
+            _logf("钉钉未发送（静默窗口或失败）「%s」，%d 只，下轮重试"
+                  % (title, len(hits) if title == TITLE else len(rule_hits)))
+    total = len(hits) + len(rule_hits)
+    return {"ok": True, "sent": sent_any, "hits": total,
+            "reason": "已发送" if sent_any else "静默窗口/未发送"}
 
 
 # ========== 常驻 ==========
 
 def run_forever(interval=INTERVAL, **kw):
     _logf("C策略跌幅提醒启动：间隔 %d 秒，扫描前刷新实时行情；"
-          "临期债跌幅>%.1f%% / 面值债·收益率为正 每 %.0f%% 一档"
+          "临期债跌幅>%.1f%% / 面值债·收益率为正 每 %.0f%% 一档；"
+          "另跑三条规则（现价±15%%/溢价率偏离/负溢价）"
           % (interval, NEAR_MATURITY_DROP, STEP_DROP))
     while True:
         t0 = time.time()

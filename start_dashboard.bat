@@ -8,19 +8,19 @@ set "ROOT=%ROOT:~0,-1%"
 set "BACKEND=%ROOT%\backend"
 
 echo ========================================
-echo   CBMonitor ¿É×ªÕ®¼à¿Ø
-echo   ºó¶Ë 8100 / Ç°¶Ë 5174 ¡¤ FastAPI + Vite Ë«½ø³Ì
+echo   CBMonitor ï¿½ï¿½×ªÕ®ï¿½ï¿½ï¿½
+echo   ï¿½ï¿½ï¿½ 8100 / Ç°ï¿½ï¿½ 5174 ï¿½ï¿½ FastAPI + Vite Ë«ï¿½ï¿½ï¿½ï¿½
 echo ========================================
 echo.
 
-REM ---------- [1/4] Python ½âÊÍÆ÷£ºÏîÄ¿ .venv ÓÅÏÈ£¬·ñÔòÓÃ PATH ÀïµÄ python ----------
+REM ---------- [1/4] Python ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ä¿ .venv ï¿½ï¿½ï¿½È£ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ PATH ï¿½ï¿½ï¿½ python ----------
 set "PY=%ROOT%\.venv\Scripts\python.exe"
 if not exist "%PY%" set "PY=python"
 
-REM ---------- [2/4] ÇåÀí»·¾³±äÁ¿£¨ÕÕ³­ lofarb-master/start_dashboard.bat µÄ²È¿Ó¾­Ñé£© ----------
-REM PYTHONPATH£º·ÀÖ¹¼Ì³Ð QMT / WorkBuddy µÈÍâ²¿Â·¾¶£¬µ¼ÖÂ import ´®Î¶»ò¾É°æ defusedxml ¸²¸Ç venv
+REM ---------- [2/4] ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Õ³ï¿½ lofarb-master/start_dashboard.bat ï¿½Ä²È¿Ó¾ï¿½ï¿½é£© ----------
+REM PYTHONPATHï¿½ï¿½ï¿½ï¿½Ö¹ï¿½Ì³ï¿½ QMT / WorkBuddy ï¿½ï¿½ï¿½â²¿Â·ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ import ï¿½ï¿½Î¶ï¿½ï¿½É°ï¿½ defusedxml ï¿½ï¿½ï¿½ï¿½ venv
 set "PYTHONPATH="
-REM ´úÀí£º±¾»ú VPN ÈôÉèÁË HTTP(S)_PROXY£¬requests »á±»½Ù³Ö£¬ÐÐÇé×¥È¡È«²¿ ProxyError Ê§°Ü
+REM ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ VPN ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ HTTP(S)_PROXYï¿½ï¿½requests ï¿½á±»ï¿½Ù³Ö£ï¿½ï¿½ï¿½ï¿½ï¿½×¥È¡È«ï¿½ï¿½ ProxyError Ê§ï¿½ï¿½
 set "HTTP_PROXY="
 set "HTTPS_PROXY="
 set "http_proxy="
@@ -28,59 +28,69 @@ set "https_proxy="
 set "ALL_PROXY="
 set "all_proxy="
 
-REM ---------- [2.5/4] ÒÀÀµ×Ô¼ì£ºFastAPI È«Ì×²»ÔÚ±ê×¼¿â£¬È±ÁËÖ±½ÓÆð²»À´ ----------
+REM ---------- [2.5/4] ï¿½ï¿½ï¿½ï¿½ï¿½Ô¼ì£ºFastAPI È«ï¿½×²ï¿½ï¿½Ú±ï¿½×¼ï¿½â£¬È±ï¿½ï¿½Ö±ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ----------
 "%PY%" -c "import fastapi, uvicorn, sqlalchemy, pydantic" >nul 2>&1
 if errorlevel 1 (
-  echo [FATAL] µ±Ç° Python È±ÉÙÒÀÀµ: fastapi / uvicorn / sqlalchemy / pydantic
-  echo [FATAL] µ±Ç°½âÊÍÆ÷: %PY%
+  echo [FATAL] ï¿½ï¿½Ç° Python È±ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½: fastapi / uvicorn / sqlalchemy / pydantic
+  echo [FATAL] ï¿½ï¿½Ç°ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½: %PY%
   echo.
-  echo ½¨ÒéÏÈ½¨¶ÀÁ¢ÐéÄâ»·¾³ÔÙ×°£¨requirements Àï¶¤ÁË numpy==1.26£¬Ö±½Ó×°½øÏµÍ³ Python »á½µ¼¶³åÍ»£©:
+  echo ï¿½ï¿½ï¿½ï¿½ï¿½È½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½â»·ï¿½ï¿½ï¿½ï¿½×°ï¿½ï¿½requirements ï¿½ï¶¤ï¿½ï¿½ numpy==1.26ï¿½ï¿½Ö±ï¿½ï¿½×°ï¿½ï¿½ÏµÍ³ Python ï¿½á½µï¿½ï¿½ï¿½ï¿½Í»ï¿½ï¿½:
   echo     cd /d "%BACKEND%"
   echo     python -m venv .venv
   echo     .venv\Scripts\python.exe -m pip install -r requirements.txt
-  echo ×°ºÃºóÖØÐÂË«»÷±¾½Å±¾£¨½Å±¾»á×Ô¶¯ÓÅÏÈÓÃ %ROOT%\.venv£©
+  echo ×°ï¿½Ãºï¿½ï¿½ï¿½ï¿½ï¿½Ë«ï¿½ï¿½ï¿½ï¿½ï¿½Å±ï¿½ï¿½ï¿½ï¿½Å±ï¿½ï¿½ï¿½ï¿½Ô¶ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ %ROOT%\.venvï¿½ï¿½
   echo.
   pause
   exit /b 1
 )
 
-REM ---------- [2.6/4] Ç°¶ËÒÀÀµ£ºnode_modules È±Ê§Ê±ÏÈ npm install ----------
+REM ---------- [2.6/4] Ç°ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½node_modules È±Ê§Ê±ï¿½ï¿½ npm install ----------
 where npm >nul 2>&1
 if errorlevel 1 (
-  echo [FATAL] Î´ÕÒµ½ npm£¬ÇëÏÈ°²×° Node.js£¨Ç°¶ËÐèÒª Vite ¿ª·¢·þÎñÆ÷£©
+  echo [FATAL] Î´ï¿½Òµï¿½ npmï¿½ï¿½ï¿½ï¿½ï¿½È°ï¿½×° Node.jsï¿½ï¿½Ç°ï¿½ï¿½ï¿½ï¿½Òª Vite ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
   pause
   exit /b 1
 )
 if not exist "%ROOT%\frontend\node_modules" (
-  echo [Ê×´ÎÔËÐÐ] Î´¼ì²âµ½ frontend\node_modules£¬¿ªÊ¼ npm install£¨Ô¼ 1~3 ·ÖÖÓ£©...
+  echo [ï¿½×´ï¿½ï¿½ï¿½ï¿½ï¿½] Î´ï¿½ï¿½âµ½ frontend\node_modulesï¿½ï¿½ï¿½ï¿½Ê¼ npm installï¿½ï¿½Ô¼ 1~3 ï¿½ï¿½ï¿½Ó£ï¿½...
   pushd "%ROOT%\frontend"
   call npm install
   popd
 )
 
 
-REM ---------- [3/4] ÊÍ·Å¶Ë¿Ú 8100£ºÉÏ´ÎÃ»¹Ø¸É¾»µÄ²ÐÁô½ø³ÌÏÈÇ¿É± ----------
-REM ÓÃ Get-NetTCPConnection È¡ OwningProcess ±È netstat ½âÎöÎÈ£¬ÇÒ²»»áÎóÉ±ÎÞ¹Ø½ø³Ì
+REM ---------- [3/4] ï¿½Í·Å¶Ë¿ï¿½ 8100ï¿½ï¿½ï¿½Ï´ï¿½Ã»ï¿½Ø¸É¾ï¿½ï¿½Ä²ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ç¿É± ----------
+REM ï¿½ï¿½ Get-NetTCPConnection È¡ OwningProcess ï¿½ï¿½ netstat ï¿½ï¿½ï¿½ï¿½ï¿½È£ï¿½ï¿½Ò²ï¿½ï¿½ï¿½ï¿½ï¿½É±ï¿½Þ¹Ø½ï¿½ï¿½ï¿½
 powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 8100 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }"
 powershell -NoProfile -Command "for($i=0;$i -lt 5;$i++){ if(-not (Get-NetTCPConnection -LocalPort 8100 -State Listen -ErrorAction SilentlyContinue)){ break }; Start-Sleep -Seconds 1 }"
 
-REM ---------- [3.5/4] Ë³´øÊÍ·ÅÇ°¶Ë¶Ë¿Ú 5174 ----------
+REM ---------- [3.5/4] Ë³ï¿½ï¿½ï¿½Í·ï¿½Ç°ï¿½Ë¶Ë¿ï¿½ 5174 ----------
 powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 5174 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }"
 
-echo [1/2] Æô¶¯ºó¶Ë (8100) ...
+echo [1/2] ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ (8100) ...
 start "CBMonitor Backend" cmd /k "cd /d %BACKEND% && %PY% main.py"
 timeout /t 5 /nobreak >nul
 
-echo [2/2] Æô¶¯Ç°¶Ë (5174) ...
+echo [2/2] ï¿½ï¿½ï¿½ï¿½Ç°ï¿½ï¿½ (5174) ...
 start "CBMonitor Frontend" cmd /k "cd /d %ROOT%\frontend && npm run dev"
 timeout /t 5 /nobreak >nul
 start "" "http://127.0.0.1:5174/"
 
 echo.
 echo ========================================
-echo   ºó¶Ë API : http://127.0.0.1:8100
-echo   API ÎÄµµ : http://127.0.0.1:8100/docs
-echo   Ç°¶ËÒ³Ãæ : http://127.0.0.1:5174
-echo   Í£Ö¹£º·Ö±ðÔÚÇ°¶Ë/ºó¶Ë´°¿Ú°´ Ctrl+C
+echo   ï¿½ï¿½ï¿½ API : http://127.0.0.1:8100
+echo   API ï¿½Äµï¿½ : http://127.0.0.1:8100/docs
+echo   Ç°ï¿½ï¿½Ò³ï¿½ï¿½ : http://127.0.0.1:5174
+echo   Í£Ö¹ï¿½ï¿½ï¿½Ö±ï¿½ï¿½ï¿½Ç°ï¿½ï¿½/ï¿½ï¿½Ë´ï¿½ï¿½Ú°ï¿½ Ctrl+C
 echo ========================================
 timeout /t 3 /nobreak >nul
+
+REM ---------- [4/4] launch notice alert suite (separate window, independent of cbmonitor) ----------
+REM main.bat itself does `cd /d %~dp0`, so launching the bat directly is enough.
+set "NOTICE_BAT=%ROOT%\notice\main.bat"
+if not exist "%NOTICE_BAT%" (
+  echo [WARN] notice launcher not found: %NOTICE_BAT%
+) else (
+  echo [3/3] starting notice alerts (notice\main.bat) ...
+  start "Notice Alerts" "%NOTICE_BAT%"
+)
