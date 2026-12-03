@@ -40,18 +40,40 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     "Referer": "https://finance.sina.com.cn/",
 }
-# 集合竞价 9:15 起，收盘后留 5 分钟抓最后一份定格数据
-MORNING = (dtime(9, 15), dtime(11, 30))
-AFTERNOON = (dtime(13, 0), dtime(15, 5))
+# 提醒窗口：交易日 09:05–15:30（用户指定的提醒时段）。
+# 原来拆成上午/下午两段（9:15-11:30 / 13:00-15:05），现按用户要求合并为连续窗口，
+# 覆盖午休——午休期间行情不动，多抓几轮无害，但能保证 15:00-15:30 的尾盘提醒。
+ALERT_START = dtime(9, 5)
+ALERT_END = dtime(15, 30)
+
+# 2026 年 A 股休市日（与 etfarb/core/bond_etf_valuation.py 保持一致）
+_CN_HOLIDAYS_2026 = {
+    "2026-01-01", "2026-01-02", "2026-01-03",
+    "2026-02-15", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19",
+    "2026-02-20", "2026-02-21", "2026-02-22", "2026-02-23",
+    "2026-04-04", "2026-04-05", "2026-04-06",
+    "2026-05-01", "2026-05-02", "2026-05-03", "2026-05-04", "2026-05-05",
+    "2026-06-19", "2026-06-20", "2026-06-21",
+    "2026-09-25", "2026-09-26", "2026-09-27",
+    "2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04",
+    "2026-10-05", "2026-10-06", "2026-10-07",
+}
 
 
-def is_trading_now(now: Optional[datetime] = None) -> bool:
-    """北京时间交易时段门控；周末直接停。节假日由行情日期校验兜底。"""
+def is_trading_day(now: Optional[datetime] = None) -> bool:
+    """是否 A 股交易日：排除周末与法定休市日。"""
     now = now or datetime.now()
     if now.weekday() >= 5:
         return False
-    t = now.time()
-    return (MORNING[0] <= t <= MORNING[1]) or (AFTERNOON[0] <= t <= AFTERNOON[1])
+    return now.strftime("%Y-%m-%d") not in _CN_HOLIDAYS_2026
+
+
+def is_trading_now(now: Optional[datetime] = None) -> bool:
+    """交易日 09:05–15:30 视为交易时段（提醒窗口口径）。"""
+    now = now or datetime.now()
+    if not is_trading_day(now):
+        return False
+    return ALERT_START <= now.time() <= ALERT_END
 
 
 def _bond_prefix(code: str) -> str:

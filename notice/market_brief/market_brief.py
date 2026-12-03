@@ -51,7 +51,8 @@ BASE_DIR = Path(__file__).resolve().parent
 CSV_PATH = BASE_DIR / "market_data.csv"
 
 # 每日执行时间（仅 --daemon 常驻模式使用）
-RUN_AT = "09:02"
+# 09:05：与全项目提醒窗口起点（交易日 09:05–15:30）对齐
+RUN_AT = "09:05"
 
 # 钉钉表格渲染风格：html（PC 端真表格，推荐）/ md（标准管道表格）/ align（等宽对齐，最兼容）
 DINGTALK_STYLE = "md"

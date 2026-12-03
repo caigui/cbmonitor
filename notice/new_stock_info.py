@@ -208,11 +208,13 @@ class NewStockNotifier:
 
     async def notify_at_specified_times(self):
         while True:
-            print("Sending notifications...")
-            self.get_today_bonds()
-            self.get_today_stocks()
-            self.get_pre_list_data()  # Existing method call
-            self.get_adjustment_reminders()  # New method call
+            # 只在交易日 09:05–15:30 内轮询；窗口外不发请求也不推送
+            if date_utils.is_alert_window():
+                print("Sending notifications...")
+                self.get_today_bonds()
+                self.get_today_stocks()
+                self.get_pre_list_data()  # Existing method call
+                self.get_adjustment_reminders()  # New method call
             await asyncio.sleep(600)  # Wait for a minute before checking again
 
 if __name__ == "__main__":

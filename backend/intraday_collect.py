@@ -91,8 +91,8 @@ def _is_trading_now() -> bool:
         if now.weekday() >= 5:
             return False
         t = now.time()
-        return (datetime.time(9, 15) <= t <= datetime.time(11, 30)) or \
-               (datetime.time(13, 0) <= t <= datetime.time(15, 5))
+        # 与 realtime_service 保持一致：交易日 09:05–15:30
+        return datetime.time(9, 5) <= t <= datetime.time(15, 30)
 
 
 def collect_once_now(dry_run: bool = False) -> dict:

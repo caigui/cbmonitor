@@ -53,6 +53,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 from dingtalk_utils import DingTalkNotifier
+import date_utils
 
 CSV_PATH = os.path.join(HERE, "qdii_notice.csv")
 META_PATH = os.path.join(HERE, "etf", "Arbitrage", "info_etf_qdii.json")
@@ -553,7 +554,10 @@ class UsEtfPremiumMonitor(CancellableTask):
         now = datetime.datetime.now()
         if now.weekday() >= 5:
             return
-        if (now.hour, now.minute) < TRIGGER_HM or now.hour >= 15:
+        if not date_utils.is_trading_day(now):
+            return
+        # 提醒窗口：交易日 09:05–15:30；本报告在 14:40 之后首个成功轮次推送
+        if (now.hour, now.minute) < TRIGGER_HM or now.time() > datetime.time(15, 30):
             return
         if time.time() - self._last_try < RETRY_SECONDS:
             return
