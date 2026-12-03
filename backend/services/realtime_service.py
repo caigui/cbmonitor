@@ -40,10 +40,9 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     "Referer": "https://finance.sina.com.cn/",
 }
-# 提醒窗口：交易日 09:05–15:30（用户指定的提醒时段）。
-# 原来拆成上午/下午两段（9:15-11:30 / 13:00-15:05），现按用户要求合并为连续窗口，
-# 覆盖午休——午休期间行情不动，多抓几轮无害，但能保证 15:00-15:30 的尾盘提醒。
-ALERT_START = dtime(9, 5)
+# 提醒窗口：交易日 09:15–15:30（用户指定的提醒时段）。
+# 起点取 9:15 而非 9:05：9:05 集合竞价尚未结束，行情仍是上一交易日旧值，会误报。
+ALERT_START = dtime(9, 15)
 ALERT_END = dtime(15, 30)
 
 # 2026 年 A 股休市日（与 etfarb/core/bond_etf_valuation.py 保持一致）
@@ -69,7 +68,7 @@ def is_trading_day(now: Optional[datetime] = None) -> bool:
 
 
 def is_trading_now(now: Optional[datetime] = None) -> bool:
-    """交易日 09:05–15:30 视为交易时段（提醒窗口口径）。"""
+    """交易日 09:15–15:30 视为交易时段（提醒窗口口径）。"""
     now = now or datetime.now()
     if not is_trading_day(now):
         return False

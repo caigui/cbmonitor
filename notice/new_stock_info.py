@@ -208,7 +208,7 @@ class NewStockNotifier:
 
     async def notify_at_specified_times(self):
         while True:
-            # 只在交易日 09:05–15:30 内轮询；窗口外不发请求也不推送
+            # 只在交易日 09:15–15:30 内轮询；窗口外不发请求也不推送
             if date_utils.is_alert_window():
                 print("Sending notifications...")
                 self.get_today_bonds()

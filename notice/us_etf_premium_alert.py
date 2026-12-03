@@ -556,7 +556,7 @@ class UsEtfPremiumMonitor(CancellableTask):
             return
         if not date_utils.is_trading_day(now):
             return
-        # 提醒窗口：交易日 09:05–15:30；本报告在 14:40 之后首个成功轮次推送
+        # 提醒窗口：交易日 09:15–15:30；本报告在 14:40 之后首个成功轮次推送
         if (now.hour, now.minute) < TRIGGER_HM or now.time() > datetime.time(15, 30):
             return
         if time.time() - self._last_try < RETRY_SECONDS:

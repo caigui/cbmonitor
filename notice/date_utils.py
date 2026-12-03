@@ -1,10 +1,9 @@
 from datetime import datetime, time
 
 # ============ 提醒时间窗口（统一口径） ============
-# 用户要求：只在每个交易日的 09:05–15:30 期间推送提醒。
-# 之前是 9:00–15:00 且 is_trading_time() 直接 return True（等于全天放行），
-# is_notification_time() 只在 10/12/14 点整触发，口径分散且不符合要求。
-ALERT_START = time(9, 5)
+# 用户要求：只在每个交易日的 09:15–15:30 期间推送提醒。
+# 起点取 9:15：9:05 集合竞价还没结束，行情仍是上一交易日旧值，容易推错。
+ALERT_START = time(9, 15)
 ALERT_END = time(15, 30)
 
 # 2026 年 A 股休市日（与 etfarb/core/bond_etf_valuation.py 的 _CN_HOLIDAYS_2026 保持一致）
@@ -30,7 +29,7 @@ def is_trading_day(now=None):
 
 
 def is_alert_window(now=None):
-    """是否落在提醒窗口内：交易日 09:05–15:30。"""
+    """是否落在提醒窗口内：交易日 09:15–15:30。"""
     now = now or datetime.now()
     if not is_trading_day(now):
         return False
@@ -40,7 +39,7 @@ def is_alert_window(now=None):
 def is_trading_time():
     """交易时段门控（供 qdii / stock_exchange 提醒调用）。
 
-    改为交易日 09:05–15:30，与用户要求的提醒窗口一致。
+    改为交易日 09:15–15:30，与用户要求的提醒窗口一致。
     """
     return is_alert_window()
 
@@ -48,7 +47,7 @@ def is_trading_time():
 def is_notification_time():
     """一天只在指定时间通知。
 
-    保持「整点前后几分钟触发」的语义，只把触发点收进 09:05–15:30 且限定交易日，
+    保持「整点前后几分钟触发」的语义，只把触发点收进 09:15–15:30 且限定交易日，
     避免改成连续窗口后每 10 分钟重复推送同一批打新公告。
     """
     now = datetime.now()
