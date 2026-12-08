@@ -61,6 +61,52 @@ class CancellableNotifier(NewStockNotifier, CancellableTask):
     async def run_task(self):
         await self.notify_at_specified_times()
 
+
+class CancellableMarketBrief(CancellableTask):
+    """市场数据速览：交易日 09:15 推送一次。
+
+    原来靠 systemd 的 ExecStartPre 启动，那只在服务启动时跑一次——
+    服务凌晨启动就凌晨推，白天没重启就当天不推，等于没有定时。
+    现在改由常驻进程按时间轮询，每日只在交易日 09:15 后首个轮次触发一次。
+    """
+
+    def __init__(self):
+        CancellableTask.__init__(self)
+        self._last_run_date = None
+
+    async def run_task(self):
+        now = datetime.now()
+        if not date_utils.is_trading_day(now):
+            await asyncio.sleep(60)
+            return
+        if now.hour * 60 + now.minute < 9 * 60 + 15:
+            await asyncio.sleep(60)
+            return
+        today = now.strftime("%Y-%m-%d")
+        if self._last_run_date == today:
+            await asyncio.sleep(60)
+            return
+        self._last_run_date = today
+        logging.info("市场数据速览：开始采集并推送（%s）" % now.strftime("%H:%M:%S"))
+        try:
+            await asyncio.to_thread(self._run_job)
+        except Exception as e:
+            logging.error("市场数据速览执行失败: %s" % e, exc_info=True)
+            self._last_run_date = None   # 失败允许本轮重试
+        await asyncio.sleep(60)
+
+    @staticmethod
+    def _run_job():
+        """在独立线程里跑 market_brief 主流程（含大量网络请求与 pandas 计算）。"""
+        import importlib.util
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "market_brief", "market_brief.py")
+        spec = importlib.util.spec_from_file_location("market_brief_run", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.run_job(send=True, wechat=False, image=False, style=mod.DINGTALK_STYLE)
+
 async def main():
     notifier = CancellableNotifier()
     stock_monitor = CancellableStockMonitor(StockConfig())
@@ -81,6 +127,10 @@ async def main():
     us_etf_monitor = UsEtfPremiumMonitor()
     us_etf_task = asyncio.create_task(us_etf_monitor.loop())
 
+    # 市场数据速览：交易日 09:15 推送一次（不再靠 systemd ExecStartPre）
+    market_brief_monitor = CancellableMarketBrief()
+    market_brief_task = asyncio.create_task(market_brief_monitor.loop())
+
     # Graceful shutdown on Ctrl+C
     async def shutdown_signal_handler(signum=None, frame=None):
         logging.info("Shutting down gracefully...")
@@ -88,6 +138,7 @@ async def main():
         stock_monitor.cancel()
         executor.cancel()
         us_etf_monitor.cancel()
+        market_brief_monitor.cancel()
 
         tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
         logging.info(f"Cancelling {len(tasks)} running tasks...")
@@ -118,7 +169,8 @@ async def main():
                 break
             await asyncio.sleep(300)  # Check every 5 minutes
         await asyncio.gather(notification_task, task1,
-                             stock_monitoring_task, us_etf_task)
+                             stock_monitoring_task, us_etf_task,
+                             market_brief_task)
     except asyncio.CancelledError:
         logging.info("Tasks were cancelled on shutdown")
     except Exception as e:
