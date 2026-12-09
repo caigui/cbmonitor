@@ -35,6 +35,14 @@ backend/strategy_c_alert.py —— C策略集「跌幅」钉钉提醒
 判定逻辑在 cb_rules.py（纯函数 + 自测），数据用本系统的全量转债档案，
 不再依赖原 notice/cb 那套被注释掉、实际不触发的取数链路。
 
+提醒时段（2026-12-09 改）
+------------------------
+钉钉推送从交易日 **09:20** 开始（不是 09:15）。行情仍从 09:15 起抓，只是不推：
+09:15–09:25 为集合竞价，未撮合标的的新浪 hq 是 volume=0、现价=昨收，
+拿它算涨跌幅/溢价率必然失真；加上转债与正股撮合进度不同步，两边价格
+时点错配会让溢价率整体下移、集体变负 —— 这正是 12-09 早上 9:23 那条
+"负溢价"假警报的成因。见 realtime_service._apply_realtime 的配对判定。
+
 去重
 ----
 状态落盘 log/strategy_c_alert_state.json（按自然日），服务重启不会重复刷屏；
@@ -257,6 +265,10 @@ def detect(members, levels):
     hits = []
     for key, name, mode, bonds in members:
         for b in bonds:
+            # 今日未成交（集合竞价未撮合 / 停牌）⇒ bond_change_pct 是档案旧值，
+            # "跌幅"算出来不是今天的，直接跳过（2026-12-09 与溢价率误报同源）。
+            if not bool(getattr(b, "bond_traded_today", True)):
+                continue
             try:
                 drop = -float(b.bond_change_pct or 0.0)
             except (TypeError, ValueError):
@@ -385,11 +397,13 @@ def build_markdown(hits, members, data_note, refreshed_at):
 # ========== 单轮 ==========
 
 def run_once(dry_run=False, ignore_session=False):
-    from services.realtime_service import is_trading_now
+    # 提醒窗口 9:20 起（抓行情仍从 9:15 起，见 realtime_service）：
+    # 9:15–9:25 是集合竞价，未撮合标的的"现价"还是昨收，此时提醒必错。
+    from services.realtime_service import is_alert_time
 
-    if not ignore_session and not is_trading_now():
-        _logf("非交易时段，跳过本轮（--ignore-session 可强制扫描）")
-        return {"ok": True, "sent": False, "hits": 0, "reason": "非交易时段"}
+    if not ignore_session and not is_alert_time():
+        _logf("非提醒时段，跳过本轮（--ignore-session 可强制扫描）")
+        return {"ok": True, "sent": False, "hits": 0, "reason": "非提醒时段"}
 
     bonds, data_note, quote_time, fresh = load_bonds(ignore_session=ignore_session)
     if not bonds:

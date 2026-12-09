@@ -35,14 +35,23 @@ logger = logging.getLogger("CBMonitor.Realtime")
 
 REFRESH_SECONDS = 30
 BATCH_SIZE = 500
+# 批次失败时的拆半重试下限与次数：500 -> 250 -> 125 -> 62 （3 次拆分，最多 8 个小批）
+MIN_BATCH = 50
+MAX_SPLIT_RETRY = 3
 SINA_URL = "http://hq.sinajs.cn/list="
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     "Referer": "https://finance.sina.com.cn/",
 }
-# 提醒窗口：交易日 09:15–15:30（用户指定的提醒时段）。
-# 起点取 9:15 而非 9:05：9:05 集合竞价尚未结束，行情仍是上一交易日旧值，会误报。
-ALERT_START = dtime(9, 15)
+# 行情窗口（抓取/叠加）与提醒窗口是两件事，必须分开：
+#   · DATA_START 9:15 —— 集合竞价开始后就持续抓行情、刷新档案，数据不断档。
+#   · ALERT_START 9:20 —— 提醒（钉钉推送）从 9:20 起。
+# 为什么提醒要晚于数据：09:15–09:25 是集合竞价，未撮合的标的 hq 里
+#   volume=0、现价仍是上一交易日收盘价，此时"现价"不是成交价。
+#   09:20 之前撮合量极少，价格代表性差；9:20 后（尤其 9:25 撮合后）才有意义。
+# 原实现把两者都设 9:15，导致 9:23 仍在竞价阶段就推提醒（用户已报该问题）。
+DATA_START = dtime(9, 15)
+ALERT_START = dtime(9, 20)
 ALERT_END = dtime(15, 30)
 
 # 2026 年 A 股休市日（与 etfarb/core/bond_etf_valuation.py 保持一致）
@@ -68,7 +77,19 @@ def is_trading_day(now: Optional[datetime] = None) -> bool:
 
 
 def is_trading_now(now: Optional[datetime] = None) -> bool:
-    """交易日 09:15–15:30 视为交易时段（提醒窗口口径）。"""
+    """行情窗口：交易日 09:15–15:30。抓行情/采集/盘中档案刷新用它。"""
+    now = now or datetime.now()
+    if not is_trading_day(now):
+        return False
+    return DATA_START <= now.time() <= ALERT_END
+
+
+def is_alert_time(now: Optional[datetime] = None) -> bool:
+    """提醒窗口：交易日 09:20–15:30。**只有钉钉推送**用它，抓行情不要用。
+
+    差异原因见文件头：09:15–09:25 是集合竞价，未撮合标的的现价还是昨收，
+    拿它判断涨跌幅/溢价率会误报（2026-12-09 用户反馈 9:23 报假负溢价）。
+    """
     now = now or datetime.now()
     if not is_trading_day(now):
         return False
@@ -86,35 +107,63 @@ def _f(v: str) -> float:
         return 0.0
 
 
+def _fetch_batch(session, batch: List[str], out: Dict[str, dict]) -> None:
+    """抓一批并写入 out；解析失败只丢单条，不丢整批。"""
+    resp = session.get(SINA_URL + ",".join(batch), timeout=10)
+    resp.encoding = "gbk"
+    got = 0
+    for line in resp.text.split("\n"):
+        m = re.match(r'var hq_str_(\w+)="(.*)"', line.strip())
+        if not m:
+            continue
+        f = m.group(2).split(",")
+        if len(f) < 10:
+            continue
+        out[m.group(1)] = {
+            "name": f[0],
+            "prev_close": _f(f[2]),
+            "price": _f(f[3]),
+            "volume": _f(f[8]),
+            "amount": _f(f[9]),
+            "date": f[30] if len(f) > 30 else "",
+            "time": f[31] if len(f) > 31 else "",
+        }
+        got += 1
+    if got == 0 and batch:
+        # 整批 0 条：新浪偶发限流/连接抖动，抛出去让上层拆批重试，
+        # 绝不能静默整批丢弃 —— 丢了就等于这批标的"今天没行情"，
+        # 会被下游误判成「未成交/停牌」（2026-12-09 负溢价排查时发现）。
+        raise IOError("整批返回 0 条（len=%d）" % len(batch))
+
+
 def _fetch_quotes(symbols: List[str]) -> Dict[str, dict]:
-    """同步抓取，由调用方放进 asyncio.to_thread，绝不阻塞事件循环。"""
+    """同步抓取，由调用方放进 asyncio.to_thread，绝不阻塞事件循环。
+
+    失败的批次会拆半重试（最多 MIN_BATCH 条一批），确保不会因为一次抖动
+    就丢掉 500 个标的的行情 —— 那些标的随后会被当成"未成交"而错误影响
+    溢价率与涨跌幅判定。
+    """
     session = requests.Session()
     session.trust_env = False
     session.headers.update(HEADERS)
     out: Dict[str, dict] = {}
-    for i in range(0, len(symbols), BATCH_SIZE):
-        batch = symbols[i:i + BATCH_SIZE]
+
+    def fetch(batch: List[str], attempt: int = 1) -> None:
+        if not batch:
+            return
         try:
-            resp = session.get(SINA_URL + ",".join(batch), timeout=10)
-            resp.encoding = "gbk"
-            for line in resp.text.split("\n"):
-                m = re.match(r'var hq_str_(\w+)="(.*)"', line.strip())
-                if not m:
-                    continue
-                f = m.group(2).split(",")
-                if len(f) < 10:
-                    continue
-                out[m.group(1)] = {
-                    "name": f[0],
-                    "prev_close": _f(f[2]),
-                    "price": _f(f[3]),
-                    "volume": _f(f[8]),
-                    "amount": _f(f[9]),
-                    "date": f[30] if len(f) > 30 else "",
-                    "time": f[31] if len(f) > 31 else "",
-                }
+            _fetch_batch(session, batch, out)
         except Exception as e:
-            logger.warning("[Sina] 实时批次 %d 失败: %s", i // BATCH_SIZE, e)
+            if len(batch) > MIN_BATCH and attempt <= MAX_SPLIT_RETRY:
+                mid = len(batch) // 2
+                logger.warning("[Sina] %d 条批次失败（%s），拆半重试", len(batch), e)
+                fetch(batch[:mid], attempt + 1)
+                fetch(batch[mid:], attempt + 1)
+            else:
+                logger.warning("[Sina] 批次最终失败（%d 条）: %s", len(batch), e)
+
+    for i in range(0, len(symbols), BATCH_SIZE):
+        fetch(symbols[i:i + BATCH_SIZE])
     return out
 
 
@@ -138,6 +187,27 @@ _CALC_DEFAULTS = {
 }
 
 
+def _quote_traded(q: Optional[dict], today: str) -> bool:
+    """该标的今日是否**真的成交过**（现价是成交价，而不是昨收/停牌价）。
+
+    新浪 hq 在两种情况下 price 仍 > 0 但并非今日成交价：
+      · 集合竞价未撮合（9:15–9:25 之前）：volume=0，price=昨收
+      · 停牌 / 全天无成交：volume=0
+    这两种必须返回 False，否则会拿"昨天的价"当今天的价去算溢价率。
+    """
+    if not q:
+        return False
+    try:
+        if float(q.get("price") or 0) <= 0:
+            return False
+        if float(q.get("volume") or 0) <= 0:
+            return False
+    except (TypeError, ValueError):
+        return False
+    d = (q.get("date") or "").strip()
+    return (not d) or (d == today)
+
+
 def _apply_realtime(profile: List[dict], quotes: Dict[str, dict]) -> List[dict]:
     """档案 + 实时行情 -> 完整 BondVO dict（含所有价格驱动列重算）。"""
     out = []
@@ -150,7 +220,24 @@ def _apply_realtime(profile: List[dict], quotes: Dict[str, dict]) -> List[dict]:
         bq = quotes.get(_bond_prefix(bc) + bc) if bc else None
         sq = quotes.get(AKShareCollector._stock_market_prefix(sc) + sc) if sc else None
 
-        if bq and bq["price"] > 0:
+        # 🔴 [2026-12-09] 转债价与正股价必须"同日同状态"才能算溢价率。
+        # 事故：集合竞价（9:15–9:25）转债未撮合（volume=0，现价=昨收），而正股却已有新价，
+        #       两个不同时点的价格硬算 溢价率=(债价-转股价值)/转股价值，溢价率整体下移，
+        #       集体跌破 0 ⇒ 9:23 推出一条"负溢价"假警报。
+        # 口径：只有两边都今日真实成交过，溢价率才是"今天的溢价率"，才允许提醒；
+        #       其余情况（任一边未撮合/停牌/无价）保留档案快照值但打 premium_stale，
+        #       让规则层跳过 —— 宁可这一轮不报，也不推一个时点错配的数。
+        bond_live = _quote_traded(bq, today)
+        stock_live = _quote_traded(sq, today)
+        # 行情根本没取到（bq/sq 为 None）与"取到了但没成交（停牌/竞价）"是两回事：
+        # 前者是网络/源缺失，不能凭它做任何判断，溢价率保持档案值且不标记过期，
+        # 否则一次新浪抖动就会让全市场溢价率"失效"，提醒整体失声。
+        bond_have = bq is not None
+        stock_have = sq is not None
+        paired = bond_live and stock_live
+        b["bond_traded_today"] = (bond_live if bond_have else True)
+
+        if bond_live:
             b["bond_price"] = round(bq["price"], 3)
             if bq["prev_close"] > 0:
                 b["bond_change_pct"] = round(
@@ -160,7 +247,7 @@ def _apply_realtime(profile: List[dict], quotes: Dict[str, dict]) -> List[dict]:
             if size > 0:
                 b["turnover_rate"] = round(bq["volume"] / (size * 1000000) * 100, 2)
 
-        if sq and sq["price"] > 0:
+        if stock_live:
             b["stock_price"] = round(sq["price"], 2)
             if sq["prev_close"] > 0:
                 b["stock_change_pct"] = round(
@@ -178,7 +265,17 @@ def _apply_realtime(profile: List[dict], quotes: Dict[str, dict]) -> List[dict]:
             cv = 100.0 / cp * sp
             b["convert_value"] = round(cv, 4)
             if cv > 0 and bp > 0:
-                b["premium_rate"] = round((bp - cv) / cv * 100, 2)
+                if paired:
+                    # 两边都是今日成交价 ⇒ 这才是"今天的溢价率"
+                    b["premium_rate"] = round((bp - cv) / cv * 100, 2)
+                    b["premium_stale"] = False
+                elif bond_have and stock_have:
+                    # 两边都有行情，但至少一边今日未成交（竞价/停牌）⇒ 时点错配，不可比。
+                    # 保留档案值不重算，并标 stale 让规则层跳过。
+                    b["premium_stale"] = True
+                # else: 行情缺失，无据可依 —— 保留档案值、不标 stale（缺失不等于不可比）
+        # cp/sp 缺失时不重算、不标 stale：档案里的 premium_rate 是同一份数据算的，
+        # 保持原样即可；标 stale 只会让本可用的档案值被无谓屏蔽。
 
         # 双低 / 弹性 / 税前收益率 / 税前回售收益：复用原引擎，不复写简化公式
         try:

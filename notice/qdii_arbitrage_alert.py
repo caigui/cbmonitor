@@ -133,7 +133,7 @@ class QDIIQueryStrategy(CancellableTask):
             logging.warning("QDII 策略获取集思录 cookie 失败，降级匿名取数：%s", e)
             cookie = None
         while True:
-            if date_utils.is_trading_time():
+            if date_utils.is_arbitrage_window():
                 print("start qdii_query")
                 # 单个数据源异常不应中断整轮：失败则本源返回空表并记一条告警
                 def _safe_fetch(name, fn, *args):

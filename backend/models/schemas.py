@@ -39,6 +39,16 @@ class BondVO(BaseModel):
     turnover_amount: float = 0.0
     historical_volatility: float = 0.0
     ma20_premium_rate: float = 0.0
+    # [2026-12-09] 溢价率是否"当日同源可比"：
+    #   转债与正股一边已成交、一边未成交（集合竞价 / 停牌）时溢价率不可算，
+    #   此时 premium_rate 沿用档案快照值（不做错的自算），本标记置 True，
+    #   提醒规则（负溢价 / 偏离20日均值）据此跳过，避免假信号。
+    premium_stale: bool = False
+    # [2026-12-09] 今日是否真实成交过。False = 集合竞价未撮合 / 停牌，
+    # 此时 bond_change_pct 是档案里的旧值，任何"当日涨跌幅"类规则都必须跳过。
+    # 默认 True：DB 快照回退路径（_record_to_vo）没有实时行情可判，收盘快照本身
+    # 就是真实成交结果，按"已成交"处理才与旧行为一致；实时层会显式覆盖此字段。
+    bond_traded_today: bool = True
     theoretical_value: float = 0.0
     deviation: float = 0.0
     data_date: str = ""

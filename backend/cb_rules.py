@@ -80,7 +80,13 @@ def _f(v):
 
 # ----------------------------- 三条规则 -----------------------------
 def check_price_swing(bond):
-    """规则1：当日涨跌幅绝对值 > 15%。"""
+    """规则1：当日涨跌幅绝对值 > 15%。
+
+    必须"今日真实成交过"（bond_traded_today）才判定：集合竞价未撮合 / 停牌时
+    bond_change_pct 是档案里的旧涨跌幅，拿它判 ±15% 会推假信号。
+    """
+    if not bool(getattr(bond, "bond_traded_today", True)):
+        return None
     cp = _f(getattr(bond, "bond_change_pct", None))
     if cp is None or abs(cp) <= PRICE_CHANGE_THRESHOLD:
         return None
@@ -98,7 +104,10 @@ def check_premium_deviation(bond):
     """规则2：转股溢价率偏离 20 日均值 > 5 个百分点。
 
     数据库无 ma20_premium_rate 的历史记录（值为0）时跳过，避免误报。
+    溢价率当日不可比（premium_stale，见 realtime_service）时跳过。
     """
+    if bool(getattr(bond, "premium_stale", False)):
+        return None
     pr = _f(getattr(bond, "premium_rate", None))
     ma = _f(getattr(bond, "ma20_premium_rate", None))
     if pr is None or ma is None or ma == 0.0:
@@ -117,7 +126,15 @@ def check_premium_deviation(bond):
 
 
 def check_negative_premium(bond, redeem_status=None):
-    """规则3：转股溢价率为负；已公告强赎时收紧到 < -0.5。"""
+    """规则3：转股溢价率为负；已公告强赎时收紧到 < -0.5。
+
+    溢价率当日不可比（premium_stale）时跳过 —— 2026-12-09 事故：
+    9:23 集合竞价里转债未撮合（现价=昨收，volume=0），正股已有新价，
+    两边不同时点硬算溢价率 ⇒ 集体跌破 0 ⇒ 推出一条假"负溢价"。修复在
+    realtime_service._apply_realtime 的配对判定，这里负责不消费不可比值。
+    """
+    if bool(getattr(bond, "premium_stale", False)):
+        return None
     pr = _f(getattr(bond, "premium_rate", None))
     if pr is None:
         return None

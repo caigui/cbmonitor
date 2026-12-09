@@ -6,6 +6,12 @@ from datetime import datetime, time
 ALERT_START = time(9, 15)
 ALERT_END = time(15, 30)
 
+# ============ 套利类提醒的起点：09:20 ============
+# 2026-12-09 用户要求：QDII T-1 溢价这类"按价格套利"的提醒推迟到 9:20。
+# 原因：09:15–09:25 是集合竞价，未撮合标的的现价还是昨收，9:20 前撮合量极少，
+#       算出来的溢价率/涨幅不具备可比性，推出去就是噪声甚至假信号。
+ARB_ALERT_START = time(9, 20)
+
 # 2026 年 A 股休市日（与 etfarb/core/bond_etf_valuation.py 的 _CN_HOLIDAYS_2026 保持一致）
 _CN_HOLIDAYS_2026 = {
     "2026-01-01", "2026-01-02", "2026-01-03",
@@ -42,6 +48,18 @@ def is_trading_time():
     改为交易日 09:15–15:30，与用户要求的提醒窗口一致。
     """
     return is_alert_window()
+
+
+def is_arbitrage_window(now=None):
+    """套利类提醒窗口：交易日 **09:20**–15:30。
+
+    QDII T-1 溢价等"比价套利"提醒用它，不用 is_trading_time：
+    9:20 前集合竞价尚未有效撮合，价格不代表真实供需，按它算的溢价会误导。
+    """
+    now = now or datetime.now()
+    if not is_trading_day(now):
+        return False
+    return ARB_ALERT_START <= now.time() <= ALERT_END
 
 
 def is_notification_time():
