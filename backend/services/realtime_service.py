@@ -43,15 +43,16 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     "Referer": "https://finance.sina.com.cn/",
 }
-# 行情窗口（抓取/叠加）与提醒窗口是两件事，必须分开：
+# 行情窗口（抓取/叠加）与提醒窗口各自独立保留常量，便于日后单独调整。
 #   · DATA_START 9:15 —— 集合竞价开始后就持续抓行情、刷新档案，数据不断档。
-#   · ALERT_START 9:20 —— 提醒（钉钉推送）从 9:20 起。
-# 为什么提醒要晚于数据：09:15–09:25 是集合竞价，未撮合的标的 hq 里
-#   volume=0、现价仍是上一交易日收盘价，此时"现价"不是成交价。
-#   09:20 之前撮合量极少，价格代表性差；9:20 后（尤其 9:25 撮合后）才有意义。
-# 原实现把两者都设 9:15，导致 9:23 仍在竞价阶段就推提醒（用户已报该问题）。
+#   · ALERT_START 9:15 —— 可转债规则提醒（钉钉推送）也从 9:15 起（2026-12-13 用户要求改回）。
+# 09:15–09:25 是集合竞价，未撮合标的 hq 里 volume=0、现价仍是昨收，价格会失真。
+# 12-09 的 9:23 假负溢价并非"起得太早"，而是转债价/正股价比对时点错配：
+# 现已在 _apply_realtime 做"同日都成交才认溢价，否则 premium_stale=True"的门控，
+# 规则层（cb_rules.py）会跳过不可比数据，所以提醒窗口放宽回 9:15 不会重现该误报。
+# 注意：其他类别提醒（QDII/货基/债券ETF）的 9:20 起点在各自模块里，与此常量无关。
 DATA_START = dtime(9, 15)
-ALERT_START = dtime(9, 20)
+ALERT_START = dtime(9, 15)
 ALERT_END = dtime(15, 30)
 
 # 2026 年 A 股休市日（与 etfarb/core/bond_etf_valuation.py 保持一致）
@@ -85,10 +86,11 @@ def is_trading_now(now: Optional[datetime] = None) -> bool:
 
 
 def is_alert_time(now: Optional[datetime] = None) -> bool:
-    """提醒窗口：交易日 09:20–15:30。**只有钉钉推送**用它，抓行情不要用。
+    """可转债规则提醒窗口：交易日 09:15–15:30。**只有钉钉推送**用它，抓行情不要用。
 
-    差异原因见文件头：09:15–09:25 是集合竞价，未撮合标的的现价还是昨收，
-    拿它判断涨跌幅/溢价率会误报（2026-12-09 用户反馈 9:23 报假负溢价）。
+    2026-12-13 按用户要求从 09:20 改回 09:15。竞价期的价格失真已由
+    _apply_realtime 的 premium_stale / bond_traded_today 门控在规则层拦掉，
+    不再依赖"推迟提醒起点"来规避误报。
     """
     now = now or datetime.now()
     if not is_trading_day(now):

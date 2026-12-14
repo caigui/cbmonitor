@@ -148,7 +148,7 @@ def check_negative_premium(bond, redeem_status=None):
         "title": RULE_TITLES[RULE_NEGATIVE],
         "code": getattr(bond, "bond_code", ""),
         "name": getattr(bond, "bond_name", ""),
-        "metric": "溢价 %.2f%%%s" % (pr, "（已公告强赎，阈值 -0.5%%）"
+        "metric": "溢价 %.2f%%%s" % (pr, "（已公告强赎）"
                                    if redeem_status == REDEEMED_STATUS else ""),
         "value": pr,
     }

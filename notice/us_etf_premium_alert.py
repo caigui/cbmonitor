@@ -442,10 +442,7 @@ def build_message(res):
     else:
         lines.append("> 本轮没有取到有效溢价数据。")
     lines.append("")
-    lines.append("> 规则：清单来自 `qdii_notice.csv`；溢价率优先 Woody 实时估值，"
-                 "缺失回落集思录 T-1（欧美指数/商品/亚洲三板块合并），"
-                 "再缺失用新浪现价÷东财最新净值自算；平均为等权平均，不含无数据标的。"
-                 "每交易日 14:40 后首次成功推送一次。")
+    # 规则口径说明已统一在 readme.txt 备查，钉钉正文只发数据。
     return "\n".join(lines)
 
 

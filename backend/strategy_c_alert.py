@@ -35,13 +35,14 @@ backend/strategy_c_alert.py —— C策略集「跌幅」钉钉提醒
 判定逻辑在 cb_rules.py（纯函数 + 自测），数据用本系统的全量转债档案，
 不再依赖原 notice/cb 那套被注释掉、实际不触发的取数链路。
 
-提醒时段（2026-12-09 改）
+提醒时段（2026-12-13 改回 09:15）
 ------------------------
-钉钉推送从交易日 **09:20** 开始（不是 09:15）。行情仍从 09:15 起抓，只是不推：
-09:15–09:25 为集合竞价，未撮合标的的新浪 hq 是 volume=0、现价=昨收，
-拿它算涨跌幅/溢价率必然失真；加上转债与正股撮合进度不同步，两边价格
-时点错配会让溢价率整体下移、集体变负 —— 这正是 12-09 早上 9:23 那条
-"负溢价"假警报的成因。见 realtime_service._apply_realtime 的配对判定。
+钉钉推送从交易日 **09:15** 开始，与行情抓取起点一致。
+12-09 曾临时推迟到 09:20 规避竞价期误报，但根因是转债价/正股价比对时点
+错配（9:23 假负溢价），已在 realtime_service._apply_realtime 用"同日都成交
+才认溢价、否则 premium_stale=True"+"bond_traded_today"门控从数据层修好，
+规则层会跳过这些不可比数据，故按用户要求把提醒起点放宽回 09:15。
+注意：QDII / 货基 / 债券ETF 等类别提醒的 9:20 起点各自独立，不受此处影响。
 
 去重
 ----
@@ -85,7 +86,8 @@ def _env_float(name, default):
 INTERVAL = int(_env_float("CB_ALERT_INTERVAL", 300))   # 5 分钟
 TITLE = "C策略集可转债跌幅提醒（临期债/面值债/收益率为正）"
 # 从 notice/cb 迁入的三条经典规则，独立成一条消息，与 C 策略跌幅提醒分开
-RULES_TITLE = "可转债规则提醒（现价±15% / 溢价率偏离20日均值 / 负溢价）"
+# 标题不再嵌入阈值口径（统一在 readme.txt 备查）；去重逻辑仍以 TITLE 区分两类消息。
+RULES_TITLE = "可转债规则提醒"
 LOG_DIR = os.path.join(os.path.dirname(_HERE), "log")
 LOG_FILE = os.path.join(LOG_DIR, "strategy_c_alert.log")
 STATE_FILE = os.path.join(LOG_DIR, "strategy_c_alert_state.json")
@@ -321,10 +323,11 @@ def build_rules_markdown(hits, data_note, refreshed_at):
     head = ("### %s\n\n> 数据：%s · 本轮触发 **%d** 只\n"
             % (RULES_TITLE, data_note or "—", len(hits)))
     order = ["price_swing", "premium_deviation", "negative_premium"]
+    # 分组标题只写规则名，不再带阈值口径（统一在 readme.txt 备查）。
     names = {
-        "price_swing": "现价大幅波动（|涨跌幅| > 15%）",
-        "premium_deviation": "转股溢价率偏离20日均值（> 5 个百分点）",
-        "negative_premium": "转股溢价率为负（已公告强赎收紧到 -0.5%）",
+        "price_swing": "现价大幅波动",
+        "premium_deviation": "转股溢价率偏离20日均值",
+        "negative_premium": "转股溢价率为负",
     }
     body = ""
     for rule in order:
@@ -370,9 +373,8 @@ def build_markdown(hits, members, data_note, refreshed_at):
         group = [h for h in hits if h["key"] == key]
         if not group:
             continue
-        cond = ("跌幅 > %.1f%%" % NEAR_MATURITY_DROP) if mode == "once" \
-            else "每跌 %.0f%% 提醒一次" % STEP_DROP
-        body += "\n#### %s（%s）\n\n" % (name, cond)
+        # 分组标题只写池子名，不再带触发阈值口径（统一在 readme.txt 备查）。
+        body += "\n#### %s\n\n" % name
         body += "| 代码 | 名称 | 现价 | 今日跌幅 | 触发 | 关键指标 |\n"
         body += "|---|---|---|---|---|---|\n"
         for h in group[:30]:
@@ -386,12 +388,8 @@ def build_markdown(hits, members, data_note, refreshed_at):
     if empty:
         body += "\n> 本轮无跌幅触发：%s\n" % "、".join(empty)
 
-    cond = ("\n\n#### 提醒口径\n\n"
-            "- **临期债**：剩余年限<0.5年且现价-到期赎回价<1元；当日跌幅 > 0.1% 提醒（每只当日一次）\n"
-            "- **面值债**：现价<104元且评级AA-及以上；每跌 1% 一档，跌一档提醒一次\n"
-            "- **收益率为正**：税前收益率>1%且评级AA-及以上；每跌 1% 一档，跌一档提醒一次\n"
-            "- 跌幅 = 相对昨收的当日涨跌幅；每 5 分钟刷新最新行情后扫描\n")
-    return head + body + cond
+    # 口径说明不再随钉钉消息发送，统一维护在 readme.txt【提醒口径速查表】备查。
+    return head + body
 
 
 # ========== 单轮 ==========

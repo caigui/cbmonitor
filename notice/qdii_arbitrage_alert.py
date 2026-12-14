@@ -234,7 +234,8 @@ class QDIIQueryStrategy(CancellableTask):
 
                     # Define threshold for change percentage (default 5%)
                     change_threshold = getattr(self, 'change_threshold', 8)  # Default to 5 if not set
-                    message = f"QDII T-1溢价率大于{self.threshold * 100}%或涨幅超过{change_threshold}%： \n\n " + table_header + table_rows
+                    # 口径说明（阈值/数据源等）已统一在 readme.txt 备查，钉钉正文只发数据。
+                    message = "QDII 套利信号如下：\n\n " + table_header + table_rows
                     DingTalkNotifier().send_alert(message, "QDII套利提示")
 
             await asyncio.sleep(self.sleep_time)
