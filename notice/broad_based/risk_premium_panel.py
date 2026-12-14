@@ -20,12 +20,12 @@
         点位: 新浪财经日频K线 (money.finance.sina.com.cn, symbol=sz399006, 白名单可直连)
         PE(TTM): 乐咕乐股 index-basic-pe 的 addTtmPe (月频整体法滚动PE, 口径对齐中证 peg)
                  https://legulegu.com/api/stockdata/index-basic-pe?token=md5(today)&indexCode=399006.SZ
-              回退链: 东财日频点位 + akshare funddb / 本地缓存 pe_chinext_cache.csv
+              回退链: 东财日频点位 + akshare funddb / 库表 pe_chinext_cache
         日频点位与月频PE 按日期 backward 对齐(容忍45天空隙), 涨跌幅为日环比,
-        与中证系列图口径一致。任一源失败会逐级回退并用本地 rp_daily_399006.csv 兜底。
+        与中证系列图口径一致。任一源失败会逐级回退并用库表 rp_daily(code=399006) 兜底。
   中国10年国债收益率:
       中国债券信息网 https://yield.chinabond.com.cn/cbweb-pbc-web/pbc/historyQuery
-      按年抓「中债国债收益率曲线」的 10 年期, 落盘缓存 bond_10y.csv
+      按年抓「中债国债收益率曲线」的 10 年期, 落库表 bond_10y
 
 口径说明
 --------
@@ -47,20 +47,16 @@
   python risk_premium_panel.py --plot     # 断网重画 (读本地 CSV)
   python risk_premium_panel.py --wind-scale   # 用截图校准系数
 
-产物 (输出到本脚本所在目录)
----------------------------
-  bond_10y.csv                    10年期国债收益率缓存
-  rp_daily_000852.csv             中证1000 风险溢价日度序列
-  rp_daily_000300.csv             沪深300
-  rp_daily_000905.csv             中证500
-  rp_daily_000688.csv             科创50      (新增)
-  rp_daily_399006.csv             创业板指    (新增)
-  pe_chinext_cache.csv            创业板指 PE(TTM) 兜底缓存 (备源用, 主源为乐咕乐在线)
-  plot_rp_000852.png              中证1000 风险溢价图
-  plot_rp_000300.png              沪深300 风险溢价图
-  plot_rp_000905.png              中证500 风险溢价图
-  plot_rp_000688.png              科创50 风险溢价图      (新增)
-  plot_rp_399006.png              创业板指 风险溢价图    (新增)
+存储 / 产物（2026-12-14 统一入库）
+----------------------------------
+  broad_based.sqlite3 —— 本目录唯一数据文件（表结构见 bb_store.py / readme.txt）：
+    bond_10y            10年期国债收益率缓存（原 bond_10y.csv）
+    rp_daily            各指数风险溢价日度序列，按 code 区分
+                        （原 rp_daily_*.csv，code=000852/000300/000905/000688/399006）
+    pe_chinext_cache    创业板指 PE(TTM) 兜底缓存（原 pe_chinext_cache.csv）
+  PNG 为展示产物，仍落本目录：
+    plot_rp_000852.png / plot_rp_000300.png / plot_rp_000905.png
+    plot_rp_000688.png / plot_rp_399006.png
 """
 from __future__ import annotations
 
@@ -79,6 +75,7 @@ import requests
 
 # ============================================================ 配置
 BASE_DIR = Path(__file__).resolve().parent
+import bb_store as store              # 统一 sqlite3 存储层（唯一数据文件）
 START_DATE = "20170101"  # 截图横轴从 2017-01 开始
 CSINDEX_URL = "https://www.csindex.com.cn/csindex-home/perf/index-perf"
 CHINABOND_URL = "https://yield.chinabond.com.cn/cbweb-pbc-web/pbc/historyQuery"
@@ -90,8 +87,7 @@ EM_KLINE_URL = ("https://push2his.eastmoney.com/api/qt/stock/kline/get"
                 "?secid=0.399006&fields1=f1,f2,f3,f4,f5,f6"
                 "&fields2=f51,f52,f53,f54,f55,f56,f57,f58"
                 "&klt=101&fqt=0&beg={beg}&end={end}")
-# 创业板指 PE(TTM) 本地缓存 (akshare funddb 源取数后落盘, 断网时兜底)
-CHINEXT_PE_CACHE = BASE_DIR / "pe_chinext_cache.csv"
+# 创业板指 PE(TTM) 缓存已并入统一库表 pe_chinext_cache（原 pe_chinext_cache.csv）
 
 # 乐咕乐股指数估值: 点位 + PE(TTM) 一次拿全, 本机可直连
 # token = md5(今天日期); 字段 addTtmPe = 整体法滚动市盈率, 口径对齐中证 peg
@@ -175,14 +171,17 @@ def http_get(url: str, *, params: dict | None = None, timeout: int = 60,
 
 
 def load_index_cache(code: str) -> pd.DataFrame:
-    """从已落盘的 rp_daily_{code}.csv 恢复 date/close/pe/chg_pct。
+    """从统一库 rp_daily 表恢复 date/close/pe/chg_pct（原 rp_daily_{code}.csv）。
 
-    本地 CSV 前 4 列即 build_panel 的输入，网络不可达时用它兜底出图。
+    库内历史序列即 build_panel 的输入，网络不可达时用它兜底出图。
     """
-    path = BASE_DIR / f"rp_daily_{code}.csv"
-    if not path.exists():
-        raise RuntimeError(f"无本地缓存 {path.name}")
-    df = pd.read_csv(path, parse_dates=["date"])
+    conn = store.connect()
+    try:
+        df = store.load_rp(conn, code)
+    finally:
+        conn.close()
+    if df.empty:
+        raise RuntimeError(f"无本地缓存 rp_daily(code={code})")
     cols = [c for c in ("date", "close", "pe", "chg_pct") if c in df.columns]
     df = df[cols].copy()
     df["date"] = pd.to_datetime(df["date"], errors="coerce")
@@ -358,28 +357,36 @@ def fetch_index_legulegu(code: str, start: str, end: str) -> pd.DataFrame:
     return out[["date", "close", "pe", "chg_pct"]]
 
 
-def _load_pe_cache() -> pd.DataFrame:
-    """读取创业板指 PE(TTM) 本地缓存 -> DataFrame(date, pe)。"""
-    if not CHINEXT_PE_CACHE.exists():
-        return pd.DataFrame(columns=["date", "pe"])
+def _load_pe_cache(conn=None) -> pd.DataFrame:
+    """读取创业板指 PE(TTM) 缓存（统一库 pe_chinext_cache 表）-> DataFrame(date, pe)。"""
+    own = conn is None
+    conn = conn or store.connect()
     try:
-        df = pd.read_csv(CHINEXT_PE_CACHE)
-        df["date"] = pd.to_datetime(df["date"], errors="coerce")
-        df["pe"] = pd.to_numeric(df["pe"], errors="coerce")
-        return df.dropna().sort_values("date")
+        df = store.load_pe_cache(conn)
     except Exception:
         return pd.DataFrame(columns=["date", "pe"])
+    finally:
+        if own:
+            conn.close()
+    df["pe"] = pd.to_numeric(df["pe"], errors="coerce")
+    return df.dropna().sort_values("date")
 
 
-def _save_pe_cache(df: pd.DataFrame) -> None:
-    """把取到的 PE(TTM) 合并进本地缓存并落盘 (幂等, 保留历史)。"""
+def _save_pe_cache(df: pd.DataFrame, conn=None) -> None:
+    """把取到的 PE(TTM) 合并进库表 (INSERT OR REPLACE 幂等, 保留历史)。"""
     if df is None or df.empty:
         return
-    old = _load_pe_cache()
-    merged = pd.concat([old, df[["date", "pe"]]], ignore_index=True)
-    merged = (merged.dropna().drop_duplicates("date", keep="last")
-                    .sort_values("date").reset_index(drop=True))
-    merged.to_csv(CHINEXT_PE_CACHE, index=False, encoding="utf-8-sig")
+    own = conn is None
+    conn = conn or store.connect()
+    try:
+        old = _load_pe_cache(conn)
+        merged = pd.concat([old, df[["date", "pe"]]], ignore_index=True)
+        merged = (merged.dropna().drop_duplicates("date", keep="last")
+                        .sort_values("date").reset_index(drop=True))
+        store.save_pe_cache(conn, merged)
+    finally:
+        if own:
+            conn.close()
 
 
 def fetch_pe_chinext(start: str, end: str) -> pd.DataFrame:
@@ -388,7 +395,7 @@ def fetch_pe_chinext(start: str, end: str) -> pd.DataFrame:
     优先级:
       1) akshare index_value_hist_funddb("创业板指", "市盈率")  <- 主源
       2) akshare index_value_hist_em / 其它可用估值接口         <- 备源
-      3) 本地缓存 pe_chinext_cache.csv                          <- 兜底
+      3) 库表 pe_chinext_cache (原 pe_chinext_cache.csv)          <- 兜底
     取到即写缓存; 全失败则抛错提示手动补数。
     """
     start_d, end_d = pd.to_datetime(start), pd.to_datetime(end)
@@ -441,7 +448,7 @@ def fetch_pe_chinext(start: str, end: str) -> pd.DataFrame:
 
     raise RuntimeError(
         "创业板指 PE(TTM) 取数失败: funddb 源不可用且无本地缓存。\n"
-        f"  请手动准备 {CHINEXT_PE_CACHE.name} (两列: date,pe; 日期 YYYY-MM-DD, PE 为 TTM 倍数),\n"
+        "  请手动向统一库 pe_chinext_cache 表导入 (date,pe; 日期 YYYY-MM-DD, PE 为 TTM 倍数),\n"
         "  例如从 wind/choice/东财终端导出创业板指(399006)的历史市盈率后, 再运行本脚本。"
     )
 
@@ -531,36 +538,44 @@ def fetch_bond_year(year: int) -> pd.DataFrame:
     return out.dropna().drop_duplicates("date").sort_values("date")
 
 
-def load_bond_cache() -> pd.DataFrame:
-    path = BASE_DIR / "bond_10y.csv"
-    if not path.exists():
-        return pd.DataFrame(columns=["date", "bond10"])
-    df = pd.read_csv(path)
+def load_bond_cache(conn=None) -> pd.DataFrame:
+    own = conn is None
+    conn = conn or store.connect()
+    try:
+        df = store.load_bond(conn)
+    finally:
+        if own:
+            conn.close()
     df["date"] = pd.to_datetime(df["date"], errors="coerce")
     df["bond10"] = pd.to_numeric(df["bond10"], errors="coerce")
     return df.dropna().sort_values("date")
 
 
 def update_bond_cache(first_run: bool) -> pd.DataFrame:
-    cache = load_bond_cache()
-    this_year = datetime.now().year
-    start_year = int(START_DATE[:4]) if first_run or cache.empty else max(
-        int(START_DATE[:4]), int(cache["date"].max().year) - 1)
-    years = list(range(start_year, this_year + 1))
-    frames = []
-    for y in years:
-        try:
-            part = fetch_bond_year(y)
-            frames.append(part)
-            log(f"  中债 10Y {y}: {len(part)} 行")
-        except Exception as exc:  # noqa: BLE001
-            log(f"  中债 10Y {y} 抓取失败: {exc}; 使用本地缓存")
-    if frames:
-        cache = pd.concat([cache] + frames, ignore_index=True)
-        cache = (cache.drop_duplicates("date", keep="last")
-                       .sort_values("date").reset_index(drop=True))
-        cache.to_csv(BASE_DIR / "bond_10y.csv", index=False, encoding="utf-8-sig")
-    return cache
+    conn = store.connect()
+    try:
+        cache = load_bond_cache(conn)
+        this_year = datetime.now().year
+        start_year = int(START_DATE[:4]) if first_run or cache.empty else max(
+            int(START_DATE[:4]), int(cache["date"].max().year) - 1)
+        years = list(range(start_year, this_year + 1))
+        frames = []
+        for y in years:
+            try:
+                part = fetch_bond_year(y)
+                frames.append(part)
+                log(f"  中债 10Y {y}: {len(part)} 行")
+            except Exception as exc:  # noqa: BLE001
+                log(f"  中债 10Y {y} 抓取失败: {exc}; 使用本地缓存")
+        if frames:
+            cache = pd.concat([cache] + frames, ignore_index=True)
+            cache = (cache.drop_duplicates("date", keep="last")
+                           .sort_values("date").reset_index(drop=True))
+            n = store.save_bond(conn, cache)
+            log(f"  国债收益率入库 bond_10y: {n} 行")
+        return cache
+    finally:
+        conn.close()
 
 
 # ============================================================ 计算
@@ -772,14 +787,15 @@ def main() -> None:
         if bond.empty:
             sys.exit("国债收益率缓存为空, 请检查网络。")
 
+    store.init_db()
+    db = store.connect()
     outputs = []
     for code, meta in INDICES.items():
-        csv_path = BASE_DIR / f"rp_daily_{code}.csv"
         if args.plot:
-            if not csv_path.exists():
-                log(f"  跳过 {meta['name']}: 缺少 {csv_path.name}")
+            panel = store.load_rp(db, code)
+            if panel.empty:
+                log(f"  跳过 {meta['name']}: 库内无 rp_daily(code={code})")
                 continue
-            panel = pd.read_csv(csv_path, parse_dates=["date"])
         else:
             log(f"抓取 {meta['name']} ({code}) 指数估值 ...")
             idx = None
@@ -800,8 +816,8 @@ def main() -> None:
                     log(f"  跳过 {meta['name']}: 在线取数失败且无本地缓存 "
                         f"({cache_exc})")
                     if code == "399006":
-                        log("     提示: 创业板PE需手动准备 pe_chinext_cache.csv "
-                            "(两列 date,pe；从Wind/Choice导出)")
+                        log("     提示: 创业板PE需手动导入统一库 pe_chinext_cache 表 "
+                            "(date,pe；从Wind/Choice导出)")
                     elif code == "000688":
                         log("     提示: 科创50走中证官网, 网络恢复后重跑 --all 即可")
                     continue
@@ -810,14 +826,15 @@ def main() -> None:
             if panel.empty:
                 log(f"  跳过 {meta['name']}: 与国债对齐后无有效样本")
                 continue
-            panel.to_csv(csv_path, index=False, encoding="utf-8-sig")
-            log(f"  落盘 {len(panel)} 行, 最新 {panel['date'].iloc[-1]:%Y-%m-%d}")
+            n = store.save_rp(db, code, panel)
+            log(f"  入库 rp_daily({code}): {n} 行, 最新 {panel['date'].iloc[-1]:%Y-%m-%d}")
         if panel.empty:
             continue
         st = risk_stats(panel["rp"])
         log(f"  {meta['name']} 风险溢价 {st['current']:.2f}%  分位 {st['pct']:.1f}%  "
             f"危险/中位/机会 {st['danger']:.2f}/{st['median']:.2f}/{st['opportunity']:.2f}")
         outputs.append(plot_risk_premium(code, panel))
+    db.close()
     if outputs:
         log("图片输出: " + ", ".join(p.name for p in outputs))
     log("完成。")

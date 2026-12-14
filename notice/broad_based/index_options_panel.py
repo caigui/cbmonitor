@@ -19,13 +19,18 @@
   python index_options_panel.py --multi            # 只跑中证1000价格面板
   python index_options_panel.py --no-multi         # 跳过中证1000价格面板
 
-产物
-----
-  opt_multi.sqlite3, pcr_daily_{sym}.csv, iv_daily_{sym}.csv
-  plot_{sym}_pcr.png, plot_{sym}_iv.png
-  multi_index_cache.json, multi_index_daily.csv
-  plot_multi_normalized.png, plot_multi_hv.png, plot_multi_detail.png
-  plot_sh000852_hv.png, plot_sh000852_norm.png
+存储 / 产物（2026-12-14 统一入库）
+----------------------------------
+  broad_based.sqlite3 —— 本目录唯一数据文件，所有表由 bb_store.py 定义：
+    opt_daily / index_daily / rf_daily / month_log   （期权原始，M/O/H）
+    pcr_daily / iv_daily / atm_iv_by_expiry          （本脚本计算指标，带 symbol）
+    multi_index_cache / multi_index_daily            （多指数面板 + 新浪缓存）
+  PNG 为展示产物，仍落本目录：
+    plot_{sym}_pcr.png, plot_{sym}_iv.png
+    plot_multi_normalized.png, plot_multi_hv.png, plot_multi_detail.png
+    plot_sh000852_hv.png, plot_sh000852_norm.png
+  原 opt_multi.sqlite3 / mo_raw.sqlite3 / 各 csv / multi_index_cache.json
+  已并入统一库并删除；历史说明见 readme.txt。
 """
 from __future__ import annotations
 
@@ -49,7 +54,8 @@ import requests
 
 # ============================================================ 配置区
 BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = BASE_DIR / "opt_multi.sqlite3"
+import bb_store as store              # 统一 sqlite3 存储层（唯一数据文件）
+DB_PATH = store.DB_PATH               # broad_based.sqlite3
 START_DATE = "20200101"
 END_DATE = None
 TARGET_TENOR_DAYS = 30
@@ -94,8 +100,6 @@ OPT_PATTERN = re.compile(r"^(MO|IO|HO)(\d{4})-([CP])-(\d+(?:\.\d+)?)$")
 MULTI_INDEXES = [("中证1000", "sh000852")]
 MULTI_DATALEN = 500
 MULTI_PLOT_DAYS = 250
-MULTI_CACHE_JSON = "multi_index_cache.json"
-MULTI_DAILY_CSV = "multi_index_daily.csv"
 
 
 # ============================================================ 基础工具与算法 (内联自 im1000)
@@ -443,27 +447,34 @@ def fetch_sina_index(name: str, sym: str, sess) -> pd.DataFrame:
     return df
 
 
-def _load_multi_cache() -> dict:
-    p = BASE_DIR / MULTI_CACHE_JSON
-    if not p.exists():
-        return {}
+def _load_multi_cache(conn=None) -> dict:
+    """新浪指数 K 线缓存：从统一库 multi_index_cache 表读（原 json）。"""
+    own = conn is None
+    conn = conn or store.connect()
     try:
-        import json as _json
-        return _json.loads(p.read_text(encoding="utf-8"))
+        return store.load_multi_cache(conn)
     except Exception:
         return {}
+    finally:
+        if own:
+            conn.close()
 
 
-def _save_multi_cache(raw: dict) -> None:
-    import json as _json
-    (BASE_DIR / MULTI_CACHE_JSON).write_text(
-        _json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+def _save_multi_cache(raw: dict, conn=None) -> None:
+    """覆盖式写库（语义等同旧 json 全量替换）。"""
+    own = conn is None
+    conn = conn or store.connect()
+    try:
+        store.save_multi_cache(conn, raw)
+    finally:
+        if own:
+            conn.close()
 
 
-def build_multi_long() -> pd.DataFrame:
-    """取数并合并为长表 (date, close, name); 单标的失败自动回退本地缓存。"""
+def build_multi_long(conn=None) -> pd.DataFrame:
+    """取数并合并为长表 (date, close, name); 单标的失败自动回退库内缓存。"""
     sess = _multi_session()
-    cache = _load_multi_cache()
+    cache = _load_multi_cache(conn)
     fresh, frames, used_cache = {}, [], []
     for name, sym in MULTI_INDEXES:
         try:
@@ -488,7 +499,7 @@ def build_multi_long() -> pd.DataFrame:
     if fresh:
         merged = dict(cache)
         merged.update(fresh)
-        _save_multi_cache(merged)
+        _save_multi_cache(merged, conn)
     if used_cache:
         log(f"[multi] 使用本地缓存: {', '.join(used_cache)}")
     if not frames:
@@ -691,13 +702,21 @@ def plot_index_pair(df: pd.DataFrame, name: str, sym: str) -> tuple:
 
 
 def run_multi_panel() -> None:
-    """多标的面板主编排: 取数 -> 指标 -> CSV -> 3 张图。异常由调用方兜底。"""
-    long = build_multi_long()
-    if long.empty:
-        log("[multi] 无指数数据可取且无缓存, 跳过多标的面板。")
-        return
-    m = calc_multi_metrics(long)
-    m.to_csv(BASE_DIR / MULTI_DAILY_CSV, index=False, encoding="utf-8-sig")
+    """多标的面板主编排: 取数 -> 指标 -> 入库 -> 3 张图。异常由调用方兜底。"""
+    conn = store.connect()
+    try:
+        long = build_multi_long(conn)
+        if long.empty:
+            log("[multi] 无指数数据可取且无缓存, 跳过多标的面板。")
+            return
+        m = calc_multi_metrics(long)
+        # 统一库：日期归一为 YYYY-MM-DD 文本，与迁移进来的历史行主键一致
+        mm = m.copy()
+        mm["date"] = pd.to_datetime(mm["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+        n = store.save_multi_daily(conn, mm)
+        log(f"[multi] 指标入库 multi_index_daily: {n} 行")
+    finally:
+        conn.close()
     p1 = plot_multi_normalized(m)
     p2 = plot_multi_hv(m)
     p3 = plot_multi_detail(m)
@@ -710,7 +729,7 @@ def run_multi_panel() -> None:
             made.extend(p.name for p in paths)
         except Exception as exc:  # noqa: BLE001
             log(f"[multi] {name} 独立图生成失败: {type(exc).__name__}: {exc}")
-    log(f"[multi] 完成: {MULTI_DAILY_CSV} + {len(made)} 张独立图 ({', '.join(made)})")
+    log(f"[multi] 完成: multi_index_daily（库）+ {len(made)} 张独立图 ({', '.join(made)})")
     for name, g in m.groupby("name", sort=False):
         g2 = g[g["hv20"].notna()]
         if not g2.empty:
@@ -735,28 +754,9 @@ def get_trade_calendar() -> set[str]:
 
 # ============================================================ 数据库
 def init_db() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
-    conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS opt_daily (
-            symbol TEXT, trade_date TEXT, ts_code TEXT, call_put TEXT, strike REAL,
-            expiry_ym TEXT, expiry_date TEXT, open REAL, high REAL, low REAL,
-            close REAL, settle REAL, pre_settle REAL, vol REAL, amount REAL,
-            oi REAL, oi_chg REAL, delta REAL,
-            PRIMARY KEY (symbol, trade_date, ts_code)
-        );
-        CREATE TABLE IF NOT EXISTS index_daily (
-            symbol TEXT, trade_date TEXT, close REAL,
-            PRIMARY KEY (symbol, trade_date)
-        );
-        CREATE TABLE IF NOT EXISTS rf_daily (trade_date TEXT PRIMARY KEY, rate REAL);
-        CREATE TABLE IF NOT EXISTS month_log (
-            ym TEXT PRIMARY KEY, n_rows INTEGER, n_days INTEGER, fetched_at TEXT
-        );
-        CREATE INDEX IF NOT EXISTS idx_opt_daily_sym_date ON opt_daily(symbol, trade_date);
-        """
-    )
-    return conn
+    """统一库连接（建表由 bb_store 统一维护，不再在本脚本重复 DDL）。"""
+    store.init_db()
+    return store.connect()
 
 
 # ============================================================ 取数: 中金所 ZIP (一次解析三个品种)
@@ -980,15 +980,13 @@ def plot_iv(df: pd.DataFrame, sym: str) -> Path:
 
 # ============================================================ 单品种计算+出图
 def process_symbol(conn, sym: str, plot_only: bool = False):
-    """对一个品种: 读三个表 -> calc_pcr/calc_iv -> 落 CSV -> 出两张图。"""
-    pcr_csv = BASE_DIR / f"pcr_daily_{sym}.csv"
-    iv_csv = BASE_DIR / f"iv_daily_{sym}.csv"
+    """对一个品种: 读原始表 -> calc_pcr/calc_iv -> 指标入库 -> 出两张图。"""
     if plot_only:
-        if not pcr_csv.exists() or not iv_csv.exists():
-            log(f"  {sym}: 缺少 CSV, 跳过 (pcr_daily_{sym}.csv / iv_daily_{sym}.csv)")
+        pcr = store.load_pcr(conn, sym)
+        iv = store.load_iv(conn, sym)
+        if pcr.empty or iv.empty:
+            log(f"  {sym}: 库内无指标 (pcr_daily/iv_daily symbol={sym}), 跳过")
             return None
-        pcr = pd.read_csv(pcr_csv, dtype={"trade_date": str})
-        iv = pd.read_csv(iv_csv, dtype={"trade_date": str})
     else:
         daily = pd.read_sql(
             "SELECT * FROM opt_daily WHERE symbol = ?", conn, params=(sym,))
@@ -1003,8 +1001,10 @@ def process_symbol(conn, sym: str, plot_only: bool = False):
         if pcr.empty or iv.empty:
             log(f"  {sym}: 指标为空")
             return None
-        pcr.to_csv(pcr_csv, index=False, encoding="utf-8-sig")
-        iv.to_csv(iv_csv, index=False, encoding="utf-8-sig")
+        npcr = store.save_pcr(conn, sym, pcr)
+        niv = store.save_iv(conn, sym, iv)
+        ndet = store.save_atm_iv(conn, sym, det)
+        log(f"  {sym}: 指标入库 pcr={npcr} iv={niv} atm_iv_detail={ndet} 行")
 
     p1 = plot_pcr(pcr, sym)
     p2 = plot_iv(iv, sym)

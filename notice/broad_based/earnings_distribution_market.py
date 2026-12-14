@@ -12,6 +12,13 @@
 用法：
   python earnings_distribution_market.py            # 抓数（带缓存）+ 出图
   python earnings_distribution_market.py --refresh  # 强制刷新缓存
+
+存储（2026-12-14 统一入库）
+---------------------------
+  broad_based.sqlite3（bb_store.py）：
+    earnings_raw           原始业绩明细缓存，按 period 区分（原 earnings_cache/*.csv）
+    earnings_distribution  九档分布结果（原 earnings_distribution_market.csv）
+  PNG/XLSX 为展示产物，仍落本目录；原缓存 csv 已并入统一库并删除。
 """
 import argparse
 import os
@@ -35,7 +42,10 @@ import matplotlib.pyplot as plt
 
 # ---------------------------------------------------------------- 配置
 HERE = os.path.dirname(os.path.abspath(__file__))
-CACHE_DIR = os.path.join(HERE, "earnings_cache")
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import bb_store as store              # 统一 sqlite3 存储层（唯一数据文件）
+
 OUT_PNG = os.path.join(HERE, "plot_earnings_growth_distribution_market.png")
 OUT_XLSX = os.path.join(HERE, "earnings_growth_distribution_market.xlsx")
 
@@ -59,7 +69,7 @@ COLORS = [
     "#68B7DA", "#2E83BA", "#003561", "#2D7E32",
 ]
 
-os.makedirs(CACHE_DIR, exist_ok=True)
+store.init_db()  # 统一库建表（幂等）
 
 
 # ---------------------------------------------------------------- 抓数
@@ -89,38 +99,51 @@ def _fetch_page(date_str, page):
     raise RuntimeError(f"fetch failed {date_str} p{page}: {last}")
 
 
-def fetch_period(year, date_str, label, refresh=False):
-    """抓取单个报告期全量数据，带本地 CSV 缓存。"""
-    cache = os.path.join(CACHE_DIR, f"{date_str}.csv")
-    if os.path.exists(cache) and not refresh:
-        return pd.read_csv(cache, dtype={"SECURITY_CODE": str})
+def fetch_period(year, date_str, label, refresh=False, conn=None):
+    """抓取单个报告期全量数据，带统一库缓存（原 earnings_cache/{date}.csv）。"""
+    own = conn is None
+    conn = conn or store.connect()
+    try:
+        if not refresh:
+            cached = store.load_earnings_raw(conn, date_str)
+            if not cached.empty:
+                return cached.rename(columns={"security_code": "SECURITY_CODE"})
 
-    first, pages = _fetch_page(date_str, 1)
-    if pages <= 1:
-        df = pd.DataFrame(first)
-        df.to_csv(cache, index=False)
+        first, pages = _fetch_page(date_str, 1)
+        if pages <= 1:
+            df = pd.DataFrame(first)
+            store.save_earnings_raw(conn, date_str, df)
+            return df
+
+        all_rows = list(first)
+        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+            futures = {pool.submit(_fetch_page, date_str, p): p for p in range(2, pages + 1)}
+            for fut in as_completed(futures):
+                rows, _ = fut.result()
+                all_rows.extend(rows)
+
+        df = pd.DataFrame(all_rows)
+        if "SECURITY_CODE" in df.columns:
+            df = df.drop_duplicates(subset="SECURITY_CODE", keep="last")
+        n = store.save_earnings_raw(conn, date_str, df)
+        print(f"  {year} {label}: {len(df)} 家（入库 {n} 行）")
         return df
-
-    all_rows = list(first)
-    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        futures = {pool.submit(_fetch_page, date_str, p): p for p in range(2, pages + 1)}
-        for fut in as_completed(futures):
-            rows, _ = fut.result()
-            all_rows.extend(rows)
-
-    df = pd.DataFrame(all_rows)
-    if "SECURITY_CODE" in df.columns:
-        df = df.drop_duplicates(subset="SECURITY_CODE", keep="last")
-    df.to_csv(cache, index=False)
-    print(f"  {year} {label}: {len(df)} 家")
-    return df
+    finally:
+        if own:
+            conn.close()
 
 
-def load_all(refresh=False):
-    data = {}
-    for year, date_str, label in PERIODS:
-        data[(year, label)] = fetch_period(year, date_str, label, refresh)
-    return data
+def load_all(refresh=False, conn=None):
+    own = conn is None
+    conn = conn or store.connect()
+    try:
+        data = {}
+        for year, date_str, label in PERIODS:
+            data[(year, label)] = fetch_period(year, date_str, label, refresh, conn)
+        return data
+    finally:
+        if own:
+            conn.close()
 
 
 # ---------------------------------------------------------------- 分档
@@ -325,11 +348,16 @@ def main():
     ap.add_argument("--refresh", action="store_true", help="强制重新抓取")
     args = ap.parse_args()
 
-    print("抓取市场数据 ...")
-    data = load_all(args.refresh)
-    print("计算分布 ...")
-    df = distribution(data)
-    df.to_csv(os.path.join(HERE, "earnings_distribution_market.csv"), index=False)
+    conn = store.connect()
+    try:
+        print("抓取市场数据 ...")
+        data = load_all(args.refresh, conn)
+        print("计算分布 ...")
+        df = distribution(data)
+        n = store.save_earnings_dist(conn, df)
+        print(f"分布结果入库 earnings_distribution: {n} 行")
+    finally:
+        conn.close()
     make_chart(df)
     make_excel(df)
     print("完成")
