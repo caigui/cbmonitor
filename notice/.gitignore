@@ -1,0 +1,6 @@
+# broad_based 目录：面板脚本每次运行都会重生成图表与中间数据，
+# 这些产物无需入库备查（口径文档见该目录 readme.txt）。
+# 规则相对本 .gitignore 所在目录（notice/）生效；**/ 覆盖子目录。
+broad_based/**/*.png
+broad_based/**/*.csv
+broad_based/**/*.json
